@@ -302,7 +302,14 @@ echo "sops ok ($sops_ver $ARCH, sha256 verified)"
 #
 # Fields: name | repo | pinned | asset(${V},${ARCH},${GNU}) | sums | member
 #   member: the path inside a tar/zip to extract, or "-" for a bare binary.
-SYSIBLE_TIER_B="
+# SINGLE-quoted on purpose. These ${...} are PLACEHOLDERS expanded per row
+# inside the loop, not now: in double quotes the shell expands them at
+# assignment time, when V is not set yet. Under the dry-run's `set -u` that
+# is a clean "V: parameter not set"; in the hook, which runs set -e without
+# -u, it would instead expand to EMPTY and build URLs like
+# stern__linux_amd64.tar.gz -- a download failure twenty minutes into an ISO
+# build, blamed on the network. Caught by vendor-dryrun.yml in 20 seconds.
+SYSIBLE_TIER_B='
 stern|stern/stern|1.35.0|stern_${V}_linux_${ARCH}.tar.gz|checksums.txt|stern
 kustomize|kubernetes-sigs/kustomize|5.8.3|kustomize_v${V}_linux_${ARCH}.tar.gz|checksums.txt|kustomize
 argocd|argoproj/argo-cd|3.6.3|argocd-linux-${ARCH}|cli_checksums.txt|-
@@ -315,7 +322,7 @@ dive|wagoodman/dive|0.13.1|dive_${V}_linux_${ARCH}.tar.gz|dive_${V}_checksums.tx
 act|nektos/act|0.2.99|act_Linux_${ACTARCH}.tar.gz|checksums.txt|act
 trivy|aquasecurity/trivy|0.76.2|trivy_${V}_Linux-${TRARCH}.tar.gz|trivy_${V}_checksums.txt|trivy
 syft|anchore/syft|1.57.2|syft_${V}_linux_${ARCH}.tar.gz|syft_${V}_checksums.txt|syft
-"
+'
 
 # Per-tool architecture spellings, because four upstreams disagree with dpkg.
 case "$ARCH" in
