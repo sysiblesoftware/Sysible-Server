@@ -26,7 +26,14 @@ CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 3"
 #     return non-zero so the caller SKIPS the install instead of shipping an
 #     unverified binary. (A mismatch still aborts.)
 verify_sha256() {
-    _f="$1"; _url="$2"; _name="$3"; _mode="${4:-required}"
+    # $3 is OPTIONAL -- a single-hash checksum file (uv publishes one
+    # .sha256 per asset) is verified by taking the only hash in it, so
+    # callers pass two arguments. It was written "$3" while $4 right
+    # beside it already had a default, so an unset $3 was only harmless
+    # because this hook runs set -e without -u. The dry-run runs -u and
+    # stopped on it; a guard that depends on which flags happen to be set
+    # is not a guard, so it is defaulted like its neighbour.
+    _f="$1"; _url="$2"; _name="${3:-}"; _mode="${4:-required}"
     _sums=$($CURL "$_url" 2>/dev/null) || {
         if [ "$_mode" = optional ]; then
             echo "   WARN: checksum $_url unfetchable — SKIPPING unverified $_f" >&2; return 1
