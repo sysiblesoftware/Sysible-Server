@@ -29,7 +29,44 @@ import re
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-VENDOR = ROOT / "live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot"
+class _VendorSource:
+    """The vendor install is TWO files now, and every scan here wants both.
+
+    The download-and-verify logic moved out of the build hook into
+    live-build/config/includes.chroot/usr/lib/sysible/install-vendor-tools, so
+    that refresh-system can run the SAME installer on a live machine rather than
+    carry a second copy of fail-closed verification -- the copy this project has
+    already got wrong twice.
+
+    The text did not change, it just lives in two places. That matters here
+    because a scan still reading only the hook would find no downloads at all,
+    and several of these tests would then check nothing while still passing.
+    (The artifact test asserts its parse is non-empty for exactly this reason.)
+    """
+
+    def __init__(self, *paths):
+        self._paths = paths
+
+    def read_text(self, *a, **k):
+        return "\n".join(p.read_text(*a, **k) for p in self._paths)
+
+    def exists(self):
+        return all(p.exists() for p in self._paths)
+
+    def is_file(self):
+        return all(p.is_file() for p in self._paths)
+
+    def __fspath__(self):
+        return str(self._paths[0])
+
+    def __str__(self):
+        return " + ".join(str(p) for p in self._paths)
+
+
+VENDOR = _VendorSource(
+    ROOT / "live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot",
+    ROOT / "live-build/config/includes.chroot/usr/lib/sysible/install-vendor-tools",
+)
 VERIFY = ROOT / "live-build/config/hooks/normal/9500-sysible-verify.hook.chroot"
 CONTROL = ROOT / "packages/sysible-meta/debian/control"
 

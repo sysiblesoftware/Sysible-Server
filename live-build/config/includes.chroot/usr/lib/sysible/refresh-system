@@ -157,29 +157,44 @@ else
     exit 0
 fi
 
-# WHAT THIS DOES NOT UPDATE, said out loud rather than left to be discovered.
+# THE VENDOR BINARIES, which until now this script could only apologise for.
 #
-# helm, tofu, k9s, eza and sops are not apt packages on this image: the ISO's
-# vendor hook installs them from their upstreams as binaries in /usr/local/bin,
-# because their apt repos misbehave in a fresh chroot. apt cannot upgrade a file
-# it does not own, so a full-upgrade leaves all five exactly as the image shipped
-# them, however current everything else now is.
+# helm, tofu, k9s, eza, sops, stern, kustomize, argocd, flux, gitleaks,
+# terragrunt, tflint, k6, dive, act, trivy, syft, kubectx, kubens and uv are not
+# apt packages on this image -- they have no apt repo, so the build installs them
+# as binaries in /usr/local/bin. apt cannot upgrade a file it does not own, so a
+# full-upgrade left every one of them at the version the ISO shipped, for the
+# life of the install.
 #
-# They are NOT re-downloaded here on purpose. Doing it would mean a second copy
-# of the vendor hook's verify-and-fail-closed logic, and that logic is the part
-# that has already been got wrong twice -- k9s shipped an UNVERIFIED binary
-# whenever its checksum file could not be fetched, under a comment claiming it
-# would not. A second copy is how that comes back. The fix is one shared
-# installer used by both the build and this script, which is a change to the
-# build path and belongs on its own.
+# This block used to print a note saying exactly that and stop, because updating
+# them would have meant a SECOND copy of the build's verify-and-fail-closed
+# logic -- and that logic is the part this project has already got wrong twice.
+# There is now one copy of it, in /usr/lib/sysible/install-vendor-tools, used by
+# the build hook and by this script, so the install path and the update path
+# cannot drift.
 #
-# So: say which tools are frozen, and name the thing that does update them.
-for _vt in helm tofu k9s eza sops; do
-    if [ -x "/usr/local/bin/$_vt" ]; then
-        echo "note: $_vt is a vendor binary in /usr/local/bin — apt does not manage it, so it is still the version the image shipped"
+# NON-FATAL ON PURPOSE. This runs on a first boot; a flaky download must not
+# turn into a failed boot or a machine with no platform. The script itself is
+# fail-closed, so a tool it cannot verify is not installed -- the worst case
+# here is that some tools are refreshed and some are left exactly as the ISO
+# shipped them, which is where they were anyway. It is safe to run again, and
+# the message below says so.
+if [ -x /usr/lib/sysible/install-vendor-tools ]; then
+    echo "--- refreshing vendor binaries (no apt repo; verified against upstream checksums) ---"
+    if /usr/lib/sysible/install-vendor-tools; then
+        echo "vendor binaries refreshed"
+    else
+        echo "note: the vendor binary refresh did not finish (exit $?)."
+        echo "note: anything it could not verify was NOT installed, so the tools are"
+        echo "note: either updated or still the shipped version — never unverified."
+        echo "note: re-run it any time with: sudo /usr/lib/sysible/install-vendor-tools"
     fi
-done
-echo "note: to refresh those, re-run the vendor install or install a newer ISO"
+else
+    # Not fatal, but worth saying: on an image where this is missing, those
+    # twenty-odd tools are frozen and nothing will ever move them.
+    echo "note: /usr/lib/sysible/install-vendor-tools is not present, so the vendor"
+    echo "note: binaries in /usr/local/bin cannot be refreshed on this machine."
+fi
 
 # NOT autoremove. Several tools on this image are installed outside apt (helm,
 # tofu, k9s, eza, sops are vendor binaries in /usr/local/bin) and the platform's

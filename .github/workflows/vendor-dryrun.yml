@@ -45,55 +45,70 @@ jobs:
           apt-get install -y --no-install-recommends curl ca-certificates unzip tar gzip gnupg
           update-ca-certificates || true
 
-      - name: Run the hook's own Tier B block for ${{ matrix.arch }}
+      - name: Run the REAL shared installer for ${{ matrix.arch }}
         env:
-          ARCH: ${{ matrix.arch }}
+          SYSIBLE_VENDOR_ARCH: ${{ matrix.arch }}
         run: |
           set -eu
-          HOOK=live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot
+          INST=live-build/config/includes.chroot/usr/lib/sysible/install-vendor-tools
 
-          # Cut the REAL verify_sha256 and the REAL Tier B table out of the
-          # hook, so this tests the strings that actually ship rather than a
-          # copy of them that can drift.
-          {
-            echo 'set -eu'
-            echo 'CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 3"'
-            case "$ARCH" in
-              amd64) echo 'ARCH=amd64; GNU_ARCH=x86_64' ;;
-              arm64) echo 'ARCH=arm64; GNU_ARCH=aarch64' ;;
-            esac
-            sed -n '/^verify_sha256() {/,/^}/p'            "$HOOK"
-            # The end anchor is a SENTINEL comment in the hook, not prose. It was
-            # the first line of the PowerShell comment until that comment was
-            # reworded, at which point the range silently became "to end of file".
-            sed -n '/^# TIER B — the rest of the toolchain/,/^# --- END OF THE DOWNLOAD-AND-VERIFY SECTION/p' "$HOOK" \
-              | sed '$d'
-          } > /tmp/tierb.sh
-
-          # Prove the range TERMINATED. Without the sentinel, sed runs to EOF and
-          # this script carries code it was never meant to; `command -v pwsh`
-          # exists only below the sentinel, so finding it means the cut overran.
-          if grep -q 'command -v pwsh' /tmp/tierb.sh; then
-            echo "FATAL: the Tier B extraction ran past its sentinel and swallowed the" >&2
-            echo "       rest of the hook. Check the END OF THE DOWNLOAD-AND-VERIFY" >&2
-            echo "       SECTION line in $HOOK." >&2
+          # NO EXTRACTION. This runs the exact file the build runs and the exact
+          # file refresh-system runs on a live machine -- there is no copy and no
+          # sed, so there is nothing to drift.
+          #
+          # It used to cut verify_sha256 and the Tier B table out of the build hook
+          # with a line-range sed anchored on a comment. Run #7 showed why that was
+          # never going to hold: rewording the comment that ended the range left the
+          # range unterminated, so it ran to end of file. A test that reassembles
+          # the thing it is testing can be broken by editing prose.
+          test -x "$INST" || {
+            echo "FATAL: $INST is missing or not executable." >&2
+            echo "       It is shipped by live-build/config/includes.chroot and installs" >&2
+            echo "       every vendor binary; the build asserts it too." >&2
             exit 1
-          fi
+          }
 
-          echo "=== extracted $(wc -l < /tmp/tierb.sh) lines; running for $ARCH ==="
-          sh -n /tmp/tierb.sh
-          sh /tmp/tierb.sh
+          # SYSIBLE_VENDOR_ARCH is why one runner can check both architectures.
+          # dpkg here always says amd64, and the asset names are not consistent
+          # between projects, so an arm64-only naming error would otherwise reach
+          # a build and fail it at minute 21.
+          echo "=== running the installer for $SYSIBLE_VENDOR_ARCH ==="
+          sh -n "$INST"
+
+          # -u ON PURPOSE, and stricter than the installer's own `set -e`. This is
+          # what caught verify_sha256 reading an unset "$3" (run #4): harmless only
+          # because the real script does not set -u. A guard whose correctness
+          # depends on which shell flags happen to be set is not a guard.
+          sh -eu "$INST"
 
           echo
           echo "=== what landed ==="
-          for b in stern kustomize argocd flux gitleaks terragrunt tflint k6 \
-                   dive act trivy syft kubectx kubens uv uvx; do
+          miss=0
+          for b in helm tofu k9s eza sops \
+                   stern kustomize argocd flux gitleaks terragrunt tflint \
+                   k6 dive act trivy syft kubectx kubens uv uvx; do
             if [ -x "/usr/local/bin/$b" ]; then
               printf '  %-12s %s bytes\n' "$b" "$(stat -c%s /usr/local/bin/$b)"
             else
-              echo "  MISSING: $b"; exit 1
+              echo "  MISSING: $b"; miss=1
             fi
           done
+          [ "$miss" -eq 0 ] || {
+            echo "FATAL: the installer exited 0 but did not install everything above." >&2
+            exit 1
+          }
+
+          # Idempotence is not decoration here: refresh-system runs this on every
+          # first boot, and an operator can run it by hand at any time. If a second
+          # run failed, the update path would be a one-shot.
+          echo
+          echo "=== second run (refresh-system re-runs this on a live machine) ==="
+          sh -eu "$INST" >/tmp/second.log 2>&1 || {
+            echo "FATAL: the installer is not idempotent — a re-run failed:" >&2
+            tail -25 /tmp/second.log >&2
+            exit 1
+          }
+          echo "  re-run OK ($(wc -l < /tmp/second.log) lines)"
 
       - name: Is powershell really in Microsoft's signed repo for this arch?
         env:

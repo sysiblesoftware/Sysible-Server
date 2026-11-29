@@ -1,0 +1,477 @@
+#!/bin/sh
+# Install the vendor tools that have no apt repository: helm, opentofu, k9s,
+# eza, sops, the Tier B table, kubectx/kubens and uv.
+#
+# WHY THIS IS A FILE AND NOT PART OF THE BUILD HOOK.
+#
+# These tools are binaries dropped into /usr/local/bin. apt does not own them,
+# so `apt full-upgrade` on a running machine leaves every one of them at
+# whatever version the ISO happened to ship -- forever. refresh-system used to
+# say so and stop there, because updating them meant a SECOND copy of the
+# verify-and-fail-closed logic below, and that logic is the part this project
+# has already got wrong twice: k9s once shipped an unverified binary whenever
+# its checksum file could not be fetched, under a comment promising it would
+# not. A second copy is how that comes back.
+#
+# So there is one copy, here, and two callers: the build hook
+# (8000-sysible-vendor-tools.hook.chroot) and refresh-system on a live machine.
+# The install path and the update path cannot drift, because they are the same
+# file.
+#
+# FAIL-CLOSED, AND THE LIMITATION IS STATED. Every download is checked against
+# the checksum its upstream publishes for that exact release, and anything that
+# cannot be verified is not installed. The script is linear and `set -e`, so the
+# FIRST failure stops it: a caller refreshing a live machine may therefore get
+# some tools updated and some not, and should simply run it again. That is a
+# deliberate trade -- per-tool isolation would mean restructuring 350 lines of
+# fail-closed logic, and a half-finished refresh that retries is much safer than
+# verification logic rearranged in a hurry.
+#
+# Re-running is safe: every install writes its binary with `install -m0755`,
+# which replaces atomically, and nothing here depends on previous state.
+#
+# The architecture detection below is duplicated in the build hook on purpose.
+# It is two lines of `dpkg --print-architecture`; the thing that must not be
+# duplicated is the verification, and that lives only here.
+set -e
+export DEBIAN_FRONTEND=noninteractive
+echo "== Sysible: installing vendor tools (binaries with no apt repo) =="
+
+# All network fetches use bounded timeouts + retries so a stalled connection
+# fails fast (and retries) instead of hanging the caller indefinitely.
+CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 3"
+
+# Verify a downloaded artifact against the checksum its upstream publishes for
+# that exact release, and FAIL CLOSED. A mismatch always aborts the build (the
+# artifact was tampered with in transit or at the CDN). This is corruption/tamper
+# hygiene WITHIN a trusted origin — only checked-in pinned hashes would raise the
+# bar against a fully compromised CDN — but it must never install a binary that
+# was NOT verified. Usage:
+#   verify_sha256 <file> <checksum_url> [<filename_in_sumfile>] [required|optional]
+#   - with a filename: match that line in a multi-entry SHA256SUMS file
+#   - without: take the first 64-hex token (single-hash files, e.g. helm)
+#   - mode "required" (default): a REQUIRED tool. If the checksum file is
+#     unfetchable or has no entry for the artifact, ABORT (exit 1) — never install
+#     it unverified.
+#   - mode "optional": an OPTIONAL tool. On an unfetchable/missing checksum,
+#     return non-zero so the caller SKIPS the install instead of shipping an
+#     unverified binary. (A mismatch still aborts.)
+verify_sha256() {
+    # $3 is OPTIONAL -- a single-hash checksum file (uv publishes one
+    # .sha256 per asset) is verified by taking the only hash in it, so
+    # callers pass two arguments. It was written "$3" while $4 right
+    # beside it already had a default, so an unset $3 was only harmless
+    # because this hook runs set -e without -u. The dry-run runs -u and
+    # stopped on it; a guard that depends on which flags happen to be set
+    # is not a guard, so it is defaulted like its neighbour.
+    _f="$1"; _url="$2"; _name="${3:-}"; _mode="${4:-required}"
+    _sums=$($CURL "$_url" 2>/dev/null) || {
+        if [ "$_mode" = optional ]; then
+            echo "   WARN: checksum $_url unfetchable — SKIPPING unverified $_f" >&2; return 1
+        fi
+        echo "FATAL: checksum $_url unfetchable — refusing to install unverified $_f" >&2; exit 1
+    }
+    if [ -n "$_name" ]; then
+        _want=$(printf '%s\n' "$_sums" | grep -E "[[:space:]]\*?${_name}\$" | grep -oE '^[0-9a-fA-F]{64}' | head -1)
+    else
+        _want=$(printf '%s\n' "$_sums" | grep -oE '[0-9a-fA-F]{64}' | head -1)
+    fi
+    if [ -z "$_want" ]; then
+        if [ "$_mode" = optional ]; then
+            echo "   WARN: no checksum for ${_name:-$_f} in $_url — SKIPPING unverified" >&2; return 1
+        fi
+        echo "FATAL: no checksum for ${_name:-$_f} in $_url — refusing to install unverified" >&2; exit 1
+    fi
+    _got=$(sha256sum "$_f" | awk '{print $1}')
+    if [ "$_got" = "$_want" ]; then
+        echo "   sha256 OK: $_got"
+    else
+        echo "FATAL: checksum mismatch for $_f (got $_got, want $_want) — refusing to install" >&2
+        exit 1
+    fi
+}
+
+# Architecture-aware naming for the direct-download tools. dpkg's arch name
+# (amd64/arm64) is what helm, opentofu, k9s and sops use; eza uses the GNU
+# machine name (x86_64/aarch64).
+# SYSIBLE_VENDOR_ARCH overrides the detected architecture. Both real callers
+# want the machine's own -- the build chroot IS the target, and refresh-system
+# runs on the machine it refreshes -- so it is normally unset.
+#
+# It exists so vendor-dryrun.yml can check BOTH architectures' asset names from
+# a single runner, and that is worth a line of production code. Every tool below
+# builds its download URL out of the architecture, and the projects do not agree
+# on how to spell it: trivy says Linux-64bit, act says x86_64, gitleaks says x64,
+# eza says x86_64-unknown-linux-gnu. A name that is wrong only on arm64 is a
+# 45-minute build that fails at minute 21, which has happened here.
+ARCH=${SYSIBLE_VENDOR_ARCH:-$(dpkg --print-architecture)}   # amd64 | arm64
+case "$ARCH" in
+    amd64) GNU_ARCH=x86_64 ;;
+    arm64) GNU_ARCH=aarch64 ;;
+    *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+esac
+echo "-- building for $ARCH ($GNU_ARCH) --"
+
+# helm: official binary (get.helm.sh is Google-hosted, complete chain). Required.
+echo "== helm (official binary) =="
+helm_ver=$($CURL https://api.github.com/repos/helm/helm/releases/latest \
+    | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+[ -n "$helm_ver" ] || helm_ver=v3.16.3
+helm_tgz="https://get.helm.sh/helm-${helm_ver}-linux-${ARCH}.tar.gz"
+$CURL "$helm_tgz" -o /tmp/helm.tgz
+verify_sha256 /tmp/helm.tgz "${helm_tgz}.sha256sum"
+tar xz -C /tmp -f /tmp/helm.tgz "linux-${ARCH}/helm"
+install -m0755 "/tmp/linux-${ARCH}/helm" /usr/local/bin/helm
+helm version --short || true
+
+# opentofu: official GitHub-release binary. Required.
+echo "== opentofu (official binary) =="
+tofu_ver=$($CURL https://api.github.com/repos/opentofu/opentofu/releases/latest \
+    | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+[ -n "$tofu_ver" ] || tofu_ver=1.8.5
+tofu_base="https://github.com/opentofu/opentofu/releases/download/v${tofu_ver}"
+$CURL "${tofu_base}/tofu_${tofu_ver}_linux_${ARCH}.tar.gz" -o /tmp/tofu.tgz
+verify_sha256 /tmp/tofu.tgz "${tofu_base}/tofu_${tofu_ver}_SHA256SUMS" "tofu_${tofu_ver}_linux_${ARCH}.tar.gz"
+tar xz -C /usr/local/bin -f /tmp/tofu.tgz tofu
+chmod 0755 /usr/local/bin/tofu
+tofu version || true
+
+# GitHub-release binaries (no apt repo). All three are REQUIRED: the product
+# pages name k9s, eza and sops among the tools the image already has, so an
+# image without one does not match what was advertised.
+#
+# This comment used to describe eza and sops as optional, and say a hiccup
+# fetching them must not fail the ISO. That stopped being true when they were
+# made required, and a stale comment describing the opposite of the code is
+# worse than none: it is what somebody reads before deciding a red build is
+# harmless.
+echo "== GitHub-release binaries =="
+# k9s: REQUIRED, and never installed unverified.
+#
+# It was best-effort, and the two images failed differently. Both are gone.
+# The product pages list k9s among the tools the image guarantees, so an image
+# without it does not match what was advertised -- that is a build failure, not
+# a note in a log nobody reads.
+#
+# On Workstation this ALSO installed an unverified binary whenever the checksum
+# file could not be fetched: the guard read `[ -z "$k9s_sum" ] || [ sums match ]`,
+# so a missing checksum short-circuited straight to the install branch, while
+# the comment above it claimed "we do NOT install the unverified binary". A
+# network that serves the tarball but not checksums.sha256 is precisely the case
+# the check exists for.
+$CURL "https://github.com/derailed/k9s/releases/latest/download/k9s_Linux_${ARCH}.tar.gz" -o /tmp/k9s.tgz \
+    || { echo "ERROR: could not download k9s for ${ARCH}." >&2; exit 1; }
+k9s_sum=$($CURL "https://github.com/derailed/k9s/releases/latest/download/checksums.sha256" 2>/dev/null \
+    | grep -E "[[:space:]]\*?k9s_Linux_${ARCH}\.tar\.gz$" | grep -oE '^[0-9a-fA-F]{64}' | head -1)
+[ -n "$k9s_sum" ] \
+    || { echo "ERROR: no published sha256 for k9s_Linux_${ARCH}.tar.gz — refusing to install it unverified." >&2; exit 1; }
+[ "$(sha256sum /tmp/k9s.tgz | awk '{print $1}')" = "$k9s_sum" ] \
+    || { echo "ERROR: k9s checksum mismatch — refusing to install it." >&2; exit 1; }
+tar xz -C /usr/local/bin -f /tmp/k9s.tgz k9s \
+    || { echo "ERROR: could not extract k9s from its tarball." >&2; exit 1; }
+echo "k9s ok (sha256 verified)"
+# REQUIRED. The product pages list eza among the tools the image ships, so an
+# image without it does not match what was advertised -- the same rule k9s is
+# held to above. 2>/dev/null is gone with the best-effort: when this is allowed
+# to fail the build, the reason has to be visible.
+#
+# EZA IS THE ONE TOOL HERE THAT IS NOT VERIFIED, and that is not an oversight
+# in this file -- upstream publishes no checksum to verify against. The release
+# assets are the tarballs and zips and nothing else: no SHA256SUMS, no
+# per-asset .sha256, no signature (confirmed against the published asset list,
+# vendor-probe.yml run #1, eza v0.23.5). So there is nothing for verify_sha256
+# to read, and this install trusts TLS to github.com alone.
+#
+# That is a real gap and it is stated here rather than left to be inferred from
+# the absence of a verify_sha256 call. Every other binary in this file is
+# checked and fails closed. The fix is a sha256 pinned IN THIS REPOSITORY for a
+# chosen eza version -- which is what the note at the top of this file means by
+# "only checked-in pinned hashes would raise the bar against a fully compromised
+# CDN" -- and it needs a version decision, so it is tracked separately.
+#
+# eza is in Debian from trixie onward; on bookworm, which is what this image is
+# built from, the tarball is the only source.
+# PINNED VERSION AND PINNED HASH, because upstream publishes neither.
+#
+# eza's releases carry no SHA256SUMS, no per-asset .sha256 and no signature
+# (confirmed against the published asset list, vendor-probe runs #1 and #2), so
+# verify_sha256 has nothing to read and this was the one binary here installed
+# on TLS trust alone. The file's own header says that only a hash checked in to
+# this repository raises the bar past a trusted-origin download; this is that.
+#
+# The hashes were COMPUTED by downloading the real assets on a runner
+# (vendor-dryrun run #5), not copied from anywhere.
+#
+# Pinning a hash pins the version -- that is the trade, stated rather than
+# discovered. eza stops tracking latest here and moves when somebody bumps
+# these three lines together. The download URL uses the tag for the same
+# reason: /releases/latest/ would float out from under the hash on the next
+# upstream release and fail every build until noticed.
+eza_ver=v0.23.5
+case "$ARCH" in
+    amd64) eza_sha=35c70c5c43c29108075e58b893234c67ef585f0b53a7eaf8e9e7d4eec9f339b4 ;;
+    arm64) eza_sha=40b87ae8628aa2ff0f0d2dc24ab52f689631366385c3da630bae745671fd71ec ;;
+esac
+eza_asset="eza_${GNU_ARCH}-unknown-linux-gnu.tar.gz"
+$CURL "https://github.com/eza-community/eza/releases/download/${eza_ver}/${eza_asset}" -o /tmp/eza.tgz \
+    || { echo "ERROR: could not download eza ${eza_ver} for ${GNU_ARCH}." >&2; exit 1; }
+eza_got=$(sha256sum /tmp/eza.tgz | awk '{print $1}')
+if [ "$eza_got" != "$eza_sha" ]; then
+    echo "FATAL: eza ${eza_ver} ${GNU_ARCH} sha256 mismatch" >&2
+    echo "       got  $eza_got" >&2
+    echo "       want $eza_sha" >&2
+    echo "       Either the download was tampered with, or upstream re-cut the" >&2
+    echo "       release. Check the asset, then update eza_ver and both hashes." >&2
+    exit 1
+fi
+echo "   sha256 OK: $eza_got"
+tar xz -C /usr/local/bin -f /tmp/eza.tgz \
+    || { echo "ERROR: could not extract eza from its tarball." >&2; exit 1; }
+rm -f /tmp/eza.tgz
+echo "eza ok (${eza_ver} ${GNU_ARCH}, pinned sha256 verified)"
+# Resolve the VERSION, not just a download URL. The old code scraped a URL out
+# of the API response and installed it unverified -- see the block below.
+sops_ver=$($CURL https://api.github.com/repos/getsops/sops/releases/latest 2>/dev/null \
+    | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+# REQUIRED. server.html calls sops "preinstalled" by name and lists it in the
+# page description; an ISO without it is advertising something it does not have.
+# PINNED FALLBACK, because the API is the fragile part, not sops.
+# api.github.com allows 60 unauthenticated requests an hour PER IP, and GitHub
+# Actions runners share addresses, so a 403 here is routine rather than
+# exceptional. helm and opentofu in this same file each pin a
+# known-good version for exactly that reason; sops was the only one of the four
+# that did not, so a rate-limit answered with "no published sops release" and
+# killed a nine-minute build (Workstation run #86). The same 403 appears in that
+# log against helm and opentofu, which carried on, because they had this.
+#
+# CONFIRMED, where it used to say otherwise. This comment read "the arm64 name
+# follows the same pattern but is NOT confirmed against the published asset
+# list". It is confirmed now: v3.13.3 is upstream's current release and that
+# release publishes exactly sops-v3.13.3.linux.amd64 and
+# sops-v3.13.3.linux.arm64, beside sops-v3.13.3.checksums.txt
+# (vendor-probe.yml run #1). So the fallback works on both architectures, which
+# is the whole point of having one. The API path above stays first and keeps
+# giving the real latest.
+[ -n "$sops_ver" ] || sops_ver=v3.13.3
+sops_base="https://github.com/getsops/sops/releases/download/${sops_ver}"
+sops_asset="sops-${sops_ver}.linux.${ARCH}"
+
+# VERIFIED, which it was not. This block used to be:
+#
+#     $CURL "$sops_url" -o /usr/local/bin/sops
+#     chmod +x /usr/local/bin/sops
+#
+# -- straight into the image with no checksum and no signature, in the one file
+# whose stated rule is that it "must never install a binary that was NOT
+# verified", and for the tool that handles SECRETS. Every other binary here is
+# checked and fails closed; sops was not, and nothing noticed because the test
+# that was supposed to catch it looked for a sha256 within 25 lines and found
+# k9s's.
+#
+# Upstream does publish one: sops-<tag>.checksums.txt sits beside the binaries
+# in the same release, with an entry per asset (confirmed against the published
+# asset list, vendor-probe.yml run #1). So there is no reason for this to be the
+# exception -- download to /tmp, verify, and only then install.
+$CURL "${sops_base}/${sops_asset}" -o /tmp/sops \
+    || { echo "ERROR: could not download sops from ${sops_base}/${sops_asset}." >&2; exit 1; }
+verify_sha256 /tmp/sops "${sops_base}/sops-${sops_ver}.checksums.txt" "$sops_asset"
+install -m0755 /tmp/sops /usr/local/bin/sops
+rm -f /tmp/sops
+echo "sops ok ($sops_ver $ARCH, sha256 verified)"
+
+# ---------------------------------------------------------------------------
+# VARIABLE NAMES ARE PREFIXED _tb_ FOR A REASON, not for style.
+#
+# verify_sha256 is a POSIX sh function, so it has no `local`: every name it
+# assigns -- _f _url _name _sums _want _got _mode -- lands in the CALLER's
+# shell. This loop originally used _name and _sums, and calling verify_sha256
+# silently overwrote both. The download went to /tmp/stern.dl and the unpack
+# then looked for /tmp/stern_1.35.0_linux_amd64.tar.gz.dl, because _name had
+# become the asset name:
+#
+#     tar: /tmp/stern_1.35.0_linux_amd64.tar.gz.dl: Cannot open
+#
+# The checksum had just passed, so the failure landed nowhere near its cause.
+# No amount of reading finds that; running it did, in twenty seconds.
+#
+# TIER B — the rest of the toolchain, table-driven.
+#
+# ONE ROW PER TOOL rather than fourteen copy-pasted blocks. The blocks would
+# differ only in strings, and strings are exactly where the mistakes live: of
+# the names below, FIVE are traps that do not follow the pattern a reasonable
+# person would assume, and each one written from memory is a failed build
+# twenty minutes in --
+#
+#   kustomize  the git tag is "kustomize/v5.8.3", not "v5.8.3"
+#   uv         the tag has NO leading v ("0.13.10")
+#   gitleaks   amd64 is linux_x64,    not linux_amd64
+#   kubectx    amd64 is linux_x86_64, not linux_amd64
+#   trivy      Linux-64bit / Linux-ARM64, not amd64 / arm64
+#
+# Every name here was read off the published asset list for both architectures
+# (vendor-probe.yml runs #1 and #2), not recalled. vendor-dryrun.yml exercises
+# this same table standalone, so a wrong name fails in two minutes rather than
+# inside an ISO build.
+#
+# COSIGN IS DELIBERATELY ABSENT. It publishes only per-asset .sigstore.json and
+# no plain checksum file, so there is nothing verify_sha256 can read -- and this
+# file does not install binaries it cannot verify. Verifying a sigstore bundle
+# needs cosign, which is the thing being installed.
+#
+# Fields: name | repo | pinned | asset(${V},${ARCH},${GNU}) | sums | member
+#   member: UNUSED now -- kept so the rows stay readable. The program is
+#           found inside the archive by name instead; see the unpack below.
+# SINGLE-quoted on purpose. These ${...} are PLACEHOLDERS expanded per row
+# inside the loop, not now: in double quotes the shell expands them at
+# assignment time, when V is not set yet. Under the dry-run's `set -u` that
+# is a clean "V: parameter not set"; in the hook, which runs set -e without
+# -u, it would instead expand to EMPTY and build URLs like
+# stern__linux_amd64.tar.gz -- a download failure twenty minutes into an ISO
+# build, blamed on the network. Caught by vendor-dryrun.yml in 20 seconds.
+SYSIBLE_TIER_B='
+stern|stern/stern|1.35.0|stern_${V}_linux_${ARCH}.tar.gz|checksums.txt|stern
+kustomize|kubernetes-sigs/kustomize|5.8.3|kustomize_v${V}_linux_${ARCH}.tar.gz|checksums.txt|kustomize
+argocd|argoproj/argo-cd|3.6.3|argocd-linux-${ARCH}|cli_checksums.txt|-
+flux|fluxcd/flux2|2.10.1|flux_${V}_linux_${ARCH}.tar.gz|flux_${V}_checksums.txt|flux
+gitleaks|gitleaks/gitleaks|8.30.1|gitleaks_${V}_linux_${GLARCH}.tar.gz|gitleaks_${V}_checksums.txt|gitleaks
+terragrunt|gruntwork-io/terragrunt|1.2.3|terragrunt_linux_${ARCH}|SHA256SUMS|-
+tflint|terraform-linters/tflint|0.66.0|tflint_linux_${ARCH}.zip|checksums.txt|tflint
+k6|grafana/k6|2.4.0|k6-v${V}-linux-${ARCH}.tar.gz|k6-v${V}-checksums.txt|k6-v${V}-linux-${ARCH}/k6
+dive|wagoodman/dive|0.13.1|dive_${V}_linux_${ARCH}.tar.gz|dive_${V}_checksums.txt|dive
+act|nektos/act|0.2.99|act_Linux_${ACTARCH}.tar.gz|checksums.txt|act
+trivy|aquasecurity/trivy|0.76.2|trivy_${V}_Linux-${TRARCH}.tar.gz|trivy_${V}_checksums.txt|trivy
+syft|anchore/syft|1.57.2|syft_${V}_linux_${ARCH}.tar.gz|syft_${V}_checksums.txt|syft
+'
+
+# Per-tool architecture spellings, because four upstreams disagree with dpkg.
+case "$ARCH" in
+    amd64) GLARCH=x64;   ACTARCH=x86_64; TRARCH=64bit ;;
+    arm64) GLARCH=arm64; ACTARCH=arm64;  TRARCH=ARM64 ;;
+esac
+
+echo "== Tier B toolchain =="
+printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _tb_name _tb_repo _tb_pin _tb_asset _tb_sums _tb_member; do
+    [ -n "$_tb_name" ] || continue
+
+    # The API gives the real latest; the pin is what keeps a 403 from killing
+    # the build, exactly as it does for helm, opentofu and sops.
+    # api.github.com allows 60 unauthenticated requests an hour PER IP and
+    # Actions runners share addresses, so a 403 here is routine.
+    _tb_tag=$($CURL "https://api.github.com/repos/${_tb_repo}/releases/latest" 2>/dev/null \
+           | grep -oE '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\(.*\)"$/\1/')
+    V=$(printf '%s' "${_tb_tag:-}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+    [ -n "$V" ] || V="$_tb_pin"
+
+    # kustomize tags its releases "kustomize/vX.Y.Z"; everything else here is
+    # "vX.Y.Z" except uv, which has no v at all. Rebuild the tag from the
+    # version rather than trusting whatever the API handed back.
+    case "$_tb_name" in
+        kustomize) _tb_tagpath="kustomize/v${V}" ;;
+        *)         _tb_tagpath="v${V}" ;;
+    esac
+    _tb_base="https://github.com/${_tb_repo}/releases/download/${_tb_tagpath}"
+
+    _tb_a=$(eval "printf '%s' \"$_tb_asset\"")
+    _tb_s=$(eval "printf '%s' \"$_tb_sums\"")
+    _tb_m=$(eval "printf '%s' \"$_tb_member\"")
+
+    echo "-- ${_tb_name} ${V} (${_tb_a})"
+    $CURL "${_tb_base}/${_tb_a}" -o "/tmp/${_tb_name}.dl" \
+        || { echo "ERROR: could not download ${_tb_name} from ${_tb_base}/${_tb_a}" >&2; exit 1; }
+    verify_sha256 "/tmp/${_tb_name}.dl" "${_tb_base}/${_tb_s}" "${_tb_a}"
+
+    # UNPACK EVERYTHING, THEN FIND THE PROGRAM BY NAME, rather than naming the
+    # path inside the archive. The layouts genuinely differ -- some tools put
+    # the binary at the root, some under a versioned directory, some beside a
+    # LICENSE and a completions tree -- and the first version of this named the
+    # member per tool and got stern wrong on the first try:
+    #
+    #     ERROR: stern not found in stern_1.35.0_linux_amd64.tar.gz
+    #
+    # Twelve more guesses like that is twelve more failed runs. The program is
+    # the thing named after the tool, so look for THAT and stop caring how the
+    # archive is arranged.
+    _tb_x="/tmp/x-${_tb_name}"
+    rm -rf "$_tb_x"; mkdir -p "$_tb_x"
+    case "$_tb_a" in
+        *.tar.gz)
+            tar xz -C "$_tb_x" -f "/tmp/${_tb_name}.dl" \
+                || { echo "ERROR: could not unpack ${_tb_a}" >&2; exit 1; } ;;
+        *.zip)
+            # NO apt HERE. This script also runs on a live machine, from
+            # refresh-system, where reaching for apt-get means contending for the
+            # dpkg lock with whatever else is running (unattended-upgrades, the
+            # operator's own session). unzip is installed by the build hook's apt
+            # line instead, so it is always present in the image.
+            command -v unzip >/dev/null 2>&1 || {
+                echo "ERROR: unzip is not installed, so ${_tb_a} cannot be unpacked." >&2
+                echo "       The image ships it via the build hook's apt line; install it" >&2
+                echo "       with: apt-get install unzip" >&2
+                exit 1
+            }
+            unzip -o -q -d "$_tb_x" "/tmp/${_tb_name}.dl" \
+                || { echo "ERROR: could not unpack ${_tb_a}" >&2; exit 1; } ;;
+        *)
+            # a bare binary: nothing to unpack
+            install -m0755 "/tmp/${_tb_name}.dl" "$_tb_x/${_tb_name}" ;;
+    esac
+    _tb_bin=$(find "$_tb_x" -type f -name "${_tb_name}" | head -1)
+    [ -n "$_tb_bin" ] \
+        || { echo "ERROR: no file named ${_tb_name} inside ${_tb_a} -- contents:" >&2
+             find "$_tb_x" -type f | head -20 >&2; exit 1; }
+    install -m0755 "$_tb_bin" "/usr/local/bin/${_tb_name}"
+    rm -rf "$_tb_x" "/tmp/${_tb_name}.dl"
+    echo "   ${_tb_name} ok (sha256 verified)"
+done || exit 1
+
+# kubens ships in the same release as kubectx, as its own asset, so it is one
+# extra fetch rather than a row of its own.
+echo "== kubectx / kubens =="
+case "$ARCH" in amd64) _KXA=x86_64 ;; arm64) _KXA=arm64 ;; esac
+_kx_tag=$($CURL "https://api.github.com/repos/ahmetb/kubectx/releases/latest" 2>/dev/null \
+          | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+[ -n "$_kx_tag" ] || _kx_tag=v0.11.0
+_kx_base="https://github.com/ahmetb/kubectx/releases/download/${_kx_tag}"
+for _kx in kubectx kubens; do
+    _kxa="${_kx}_${_kx_tag}_linux_${_KXA}.tar.gz"
+    $CURL "${_kx_base}/${_kxa}" -o "/tmp/${_kx}.tgz" \
+        || { echo "ERROR: could not download ${_kx} from ${_kx_base}/${_kxa}" >&2; exit 1; }
+    verify_sha256 "/tmp/${_kx}.tgz" "${_kx_base}/checksums.txt" "${_kxa}"
+    rm -rf "/tmp/x-${_kx}"; mkdir -p "/tmp/x-${_kx}"
+    tar xz -C "/tmp/x-${_kx}" -f "/tmp/${_kx}.tgz" \
+        || { echo "ERROR: could not unpack ${_kxa}" >&2; exit 1; }
+    _kxbin=$(find "/tmp/x-${_kx}" -type f -name "${_kx}" | head -1)
+    [ -n "$_kxbin" ] \
+        || { echo "ERROR: no file named ${_kx} inside ${_kxa}" >&2; exit 1; }
+    install -m0755 "$_kxbin" "/usr/local/bin/${_kx}"
+    rm -rf "/tmp/${_kx}.tgz" "/tmp/x-${_kx}"
+    echo "   ${_kx} ok (sha256 verified)"
+done
+
+# uv: its tags carry NO leading v, and it publishes a .sha256 PER ASSET rather
+# than one checksums file -- so verify_sha256 is called without an entry name,
+# which makes it take the single hash in that file.
+echo "== uv =="
+_uv_tag=$($CURL "https://api.github.com/repos/astral-sh/uv/releases/latest" 2>/dev/null \
+          | grep -oE '"tag_name": *"[0-9.]+"' | grep -oE '[0-9.]+' | head -1)
+[ -n "$_uv_tag" ] || _uv_tag=0.13.10
+_uv_asset="uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz"
+_uv_base="https://github.com/astral-sh/uv/releases/download/${_uv_tag}"
+$CURL "${_uv_base}/${_uv_asset}" -o /tmp/uv.tgz \
+    || { echo "ERROR: could not download uv from ${_uv_base}/${_uv_asset}" >&2; exit 1; }
+verify_sha256 /tmp/uv.tgz "${_uv_base}/${_uv_asset}.sha256"
+rm -rf /tmp/x-uv; mkdir -p /tmp/x-uv
+tar xz -C /tmp/x-uv -f /tmp/uv.tgz \
+    || { echo "ERROR: could not unpack ${_uv_asset}" >&2; exit 1; }
+# Found by name, not by the directory the tarball happens to use -- the same
+# reason the table above stopped naming members.
+for _ub in uv uvx; do
+    _ubin=$(find /tmp/x-uv -type f -name "$_ub" | head -1)
+    [ -n "$_ubin" ] \
+        || { echo "ERROR: no file named ${_ub} inside ${_uv_asset}" >&2; exit 1; }
+    install -m0755 "$_ubin" "/usr/local/bin/${_ub}"
+done
+rm -rf /tmp/uv.tgz /tmp/x-uv
+echo "   uv ok (sha256 verified)"
+
+echo "== Sysible vendor binaries done =="

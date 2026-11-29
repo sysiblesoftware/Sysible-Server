@@ -315,8 +315,12 @@ for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
     [ -f "/usr/lib/systemd/system/$_u.service" ] \
         || fail "$_u.service is not in the image"
 done
+# install-vendor-tools is in this list for more than tidiness: it is what
+# refresh-system calls to UPDATE the twenty-odd binaries in /usr/local/bin
+# that apt does not own. Without it in the image those tools are frozen at
+# the shipped version for the life of the install, and nothing would say so.
 for _s in regenerate-ssh-host-keys refresh-system install-selected-apps \
-          install-selected-tools; do
+          install-selected-tools install-vendor-tools; do
     [ -x "/usr/lib/sysible/$_s" ] \
         || fail "/usr/lib/sysible/$_s is missing or not executable — its unit would fail on the first boot"
 done
