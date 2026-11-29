@@ -365,7 +365,11 @@ def test_every_downloaded_artifact_is_verified_before_it_is_installed():
     downloads = {}
     for l in lines:
         for m in re.finditer(r"-o\s+(/\S+)", l):
-            downloads.setdefault(m.group(1), l)
+            # strip a trailing quote: the Workstation's reachability probe is
+            # assigned as `_probe="curl ... -o /dev/null"`, so the capture
+            # picked up the closing quote and /dev/null stopped matching the
+            # not-an-artifact list.
+            downloads.setdefault(m.group(1).rstrip('"\''), l)
     assert downloads, "no downloads found — the parse is broken"
 
     verified = set()
@@ -374,12 +378,50 @@ def test_every_downloaded_artifact_is_verified_before_it_is_installed():
             for m in re.finditer(r"(/\S+)", l):
                 verified.add(m.group(1))
 
+    # Keyrings are not executables and are not checked against a checksum by
+    # anybody -- they are checked against a pinned FINGERPRINT, which is a
+    # different and stricter thing. They have their own test below; counting
+    # them here would only let that test be deleted without anything noticing.
+    downloads = {k: v for k, v in downloads.items()
+                 if not k.startswith("/usr/share/keyrings/")}
+
     unverified = sorted(set(downloads) - verified
                         - UNVERIFIED_BY_NECESSITY - NOT_AN_ARTIFACT)
     assert not unverified, (
         "these artifacts are downloaded and never checked against a published "
         "checksum: %s. The hook's rule is that it must never install a binary "
         "it did not verify." % unverified
+    )
+
+
+# A fetched GPG key is not an executable, so it is not in the artifact check
+# above -- but it is the thing that makes apt trust a whole repository, so it
+# gets its own rule. The project's standard is
+# packages/sysible-release/scripts/fetch-third-party-keyrings.sh, which pins a
+# FINGERPRINT per vendor and fails closed; docker, kubernetes, microsoft,
+# google-cloud, hashicorp and github-cli all go through it.
+#
+# VSCodium does not. Its key is fetched inline from gitlab.com and dearmored
+# straight into /usr/share/keyrings with no fingerprint check, so whatever that
+# URL serves becomes a trusted apt source for the image. It is listed here
+# openly rather than passing silently; see the task tracking it.
+KEYRINGS_NOT_PINNED = {"vscodium-archive-keyring.gpg"}
+
+
+def test_no_new_apt_key_is_trusted_without_a_pinned_fingerprint():
+    unpinned = set()
+    for l in _vendor_lines():
+        for m in re.finditer(r"-o\s+/usr/share/keyrings/(\S+)", l):
+            unpinned.add(m.group(1).rstrip('"\''))
+        if "gpg --dearmor" in l:
+            for m in re.finditer(r"/usr/share/keyrings/(\S+)", l):
+                unpinned.add(m.group(1).rstrip('"\''))
+    extra = sorted(unpinned - KEYRINGS_NOT_PINNED)
+    assert not extra, (
+        "these apt signing keys are fetched and trusted without a pinned "
+        "fingerprint: %s. The pinned provisioner "
+        "(fetch-third-party-keyrings.sh) is what every other vendor key goes "
+        "through, and it fails closed." % extra
     )
 
 
