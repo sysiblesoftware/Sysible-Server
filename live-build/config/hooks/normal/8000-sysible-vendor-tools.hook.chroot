@@ -226,12 +226,44 @@ echo "k9s ok (sha256 verified)"
 #
 # eza is in Debian from trixie onward; on bookworm, which is what this image is
 # built from, the tarball is the only source.
-$CURL "https://github.com/eza-community/eza/releases/latest/download/eza_${GNU_ARCH}-unknown-linux-gnu.tar.gz" -o /tmp/eza.tgz \
-    || { echo "ERROR: could not download eza for ${GNU_ARCH}." >&2; exit 1; }
+# PINNED VERSION AND PINNED HASH, because upstream publishes neither.
+#
+# eza's releases carry no SHA256SUMS, no per-asset .sha256 and no signature
+# (confirmed against the published asset list, vendor-probe runs #1 and #2), so
+# verify_sha256 has nothing to read and this was the one binary here installed
+# on TLS trust alone. The file's own header says that only a hash checked in to
+# this repository raises the bar past a trusted-origin download; this is that.
+#
+# The hashes were COMPUTED by downloading the real assets on a runner
+# (vendor-dryrun run #5), not copied from anywhere.
+#
+# Pinning a hash pins the version -- that is the trade, stated rather than
+# discovered. eza stops tracking latest here and moves when somebody bumps
+# these three lines together. The download URL uses the tag for the same
+# reason: /releases/latest/ would float out from under the hash on the next
+# upstream release and fail every build until noticed.
+eza_ver=v0.23.5
+case "$ARCH" in
+    amd64) eza_sha=35c70c5c43c29108075e58b893234c67ef585f0b53a7eaf8e9e7d4eec9f339b4 ;;
+    arm64) eza_sha=40b87ae8628aa2ff0f0d2dc24ab52f689631366385c3da630bae745671fd71ec ;;
+esac
+eza_asset="eza_${GNU_ARCH}-unknown-linux-gnu.tar.gz"
+$CURL "https://github.com/eza-community/eza/releases/download/${eza_ver}/${eza_asset}" -o /tmp/eza.tgz \
+    || { echo "ERROR: could not download eza ${eza_ver} for ${GNU_ARCH}." >&2; exit 1; }
+eza_got=$(sha256sum /tmp/eza.tgz | awk '{print $1}')
+if [ "$eza_got" != "$eza_sha" ]; then
+    echo "FATAL: eza ${eza_ver} ${GNU_ARCH} sha256 mismatch" >&2
+    echo "       got  $eza_got" >&2
+    echo "       want $eza_sha" >&2
+    echo "       Either the download was tampered with, or upstream re-cut the" >&2
+    echo "       release. Check the asset, then update eza_ver and both hashes." >&2
+    exit 1
+fi
+echo "   sha256 OK: $eza_got"
 tar xz -C /usr/local/bin -f /tmp/eza.tgz \
     || { echo "ERROR: could not extract eza from its tarball." >&2; exit 1; }
 rm -f /tmp/eza.tgz
-echo "eza ok"
+echo "eza ok (${eza_ver} ${GNU_ARCH}, pinned sha256 verified)"
 # Resolve the VERSION, not just a download URL. The old code scraped a URL out
 # of the API response and installed it unverified -- see the block below.
 sops_ver=$($CURL https://api.github.com/repos/getsops/sops/releases/latest 2>/dev/null \
@@ -480,6 +512,22 @@ pwsh_url="https://github.com/PowerShell/PowerShell/releases/download/${pwsh_ver}
 # REQUIRED. The GitHub release ships both amd64 and arm64 (noted above), so
 # neither architecture has an excuse to skip it. 2>/dev/null is gone for the same
 # reason as eza: a failure that stops the build must say why.
+#
+# THIS IS THE ONE BINARY HERE STILL INSTALLED UNVERIFIED, and it is not for want
+# of looking. The release does publish hashes.sha256 -- 23 lines of it -- but it
+# covers the TARBALLS only: there is not one entry mentioning a .deb
+# (vendor-dryrun run #5 fetched it and searched). The .deb is what gets
+# installed, because it is what lets apt resolve libicu, less and locales, and
+# because Microsoft's own prod apt feed is amd64-only, which is why this release
+# is used at all.
+#
+# apt verifies REPOSITORY signatures, not a local file handed to it, so
+# `apt-get install /tmp/powershell.deb` checks nothing about provenance.
+#
+# The honest options are to switch to the tarball (verifiable, but then the
+# runtime dependencies become this script's problem) or to pin a hash per
+# architecture the way eza now does. Both are changes to a working install,
+# so it is named here and tracked rather than quietly changed before a build.
 $CURL "$pwsh_url" -o /tmp/powershell.deb \
     || { echo "ERROR: could not download powershell from $pwsh_url." >&2; exit 1; }
 apt-get install -y --no-install-recommends /tmp/powershell.deb \

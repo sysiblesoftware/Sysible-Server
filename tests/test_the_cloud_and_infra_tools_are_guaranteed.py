@@ -345,7 +345,13 @@ NOT_AN_ARTIFACT = {"/dev/null"}
 #   unknown -- and an unknown is not a licence to write a URL and hope. It is
 #   listed here, openly, rather than quietly passing: the entry is the record
 #   that this one is still unverified and why.
-UNVERIFIED_BY_NECESSITY = {"/tmp/eza.tgz", "/tmp/powershell.deb"}
+# eza LEFT this list: upstream still publishes no checksum, but the hook now
+# pins a version and a per-architecture sha256 checked in to this repository
+# and computed from the real assets (vendor-dryrun run #5), so it is verified.
+# powershell remains, and the reason is now established rather than unknown:
+# its release publishes hashes.sha256, and that file covers the tarballs only
+# -- not one entry mentions a .deb, which is what the hook installs.
+UNVERIFIED_BY_NECESSITY = {"/tmp/powershell.deb"}
 
 
 def test_every_downloaded_artifact_is_verified_before_it_is_installed():

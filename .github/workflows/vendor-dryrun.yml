@@ -117,9 +117,24 @@ jobs:
                | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
           ev=${ev:-v0.23.5}
           ea="eza_${GNU}-unknown-linux-gnu.tar.gz"
-          if $CURL "https://github.com/eza-community/eza/releases/download/${ev}/${ea}" -o /tmp/eza.tgz; then
-            echo "  eza $ev $ea"
-            echo "  >> sha256 $(sha256sum /tmp/eza.tgz | awk '{print $1}')"
+          # The hook PINS a version and a per-arch sha256 for eza, because
+          # upstream publishes no checksum at all. A pin nobody re-checks is a
+          # constant that rots, so check it here: download what the hook would
+          # download and compare against what the hook says it should be.
+          HOOK=live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot
+          pin_ver=$(grep -oE '^eza_ver=\S+' "$HOOK" | head -1 | cut -d= -f2)
+          pin_sha=$(grep -oE "^ *${ARCH}\) eza_sha=[0-9a-f]{64}" "$HOOK" | grep -oE '[0-9a-f]{64}')
+          echo "  hook pins: $pin_ver $ARCH sha256=$pin_sha"
+          ea="eza_${GNU}-unknown-linux-gnu.tar.gz"
+          if $CURL "https://github.com/eza-community/eza/releases/download/${pin_ver}/${ea}" -o /tmp/eza.tgz; then
+            got=$(sha256sum /tmp/eza.tgz | awk '{print $1}')
+            echo "  downloaded: $got"
+            if [ "$got" = "$pin_sha" ]; then
+              echo "  >> eza pin MATCHES"
+            else
+              echo "  >> eza pin DOES NOT MATCH — the hook would fail the build" >&2
+              exit 1
+            fi
           else
-            echo "  could not download eza $ev $ea"
+            echo "  >> could not download eza $pin_ver $ea" >&2; exit 1
           fi
