@@ -21,6 +21,9 @@ on:
   pull_request:
     paths:
       - 'live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot'
+      # The installer is where every download and checksum now lives, so a
+      # change to it is precisely what this workflow exists to check.
+      - 'live-build/config/includes.chroot/usr/lib/sysible/install-vendor-tools'
 
 permissions:
   contents: read
@@ -182,7 +185,11 @@ jobs:
           # upstream publishes no checksum at all. A pin nobody re-checks is a
           # constant that rots, so check it here: download what the hook would
           # download and compare against what the hook says it should be.
-          HOOK=live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot
+          # The pin moved with the install. eza is one of the binaries that went
+          # into the shared installer, so grepping the hook for eza_ver silently
+          # returned nothing and this step died on an empty version -- which is
+          # exactly what run #9 did.
+          HOOK=live-build/config/includes.chroot/usr/lib/sysible/install-vendor-tools
           pin_ver=$(grep -oE '^eza_ver=\S+' "$HOOK" | head -1 | cut -d= -f2)
           pin_sha=$(grep -oE "^ *${ARCH}\) eza_sha=[0-9a-f]{64}" "$HOOK" | grep -oE '[0-9a-f]{64}')
           echo "  hook pins: $pin_ver $ARCH sha256=$pin_sha"

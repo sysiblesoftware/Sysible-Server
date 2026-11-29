@@ -177,3 +177,42 @@ def test_the_installer_can_be_pointed_at_either_architecture():
     assert re.search(r"ARCH=\$\{SYSIBLE_VENDOR_ARCH:-\$\(dpkg --print-architecture\)\}", code), (
         "the override must DEFAULT to the machine's architecture, or the build "
         "chroot and refresh-system would depend on an env var being set")
+
+
+def test_every_path_the_dryrun_greps_actually_exists():
+    """A hardcoded path that has moved makes a check pass while checking nothing.
+
+    This is not hypothetical and it is not rare. The dry-run's eza step read
+    eza_ver and the per-architecture sha256 out of the build hook. eza moved
+    into the shared installer with every other download, so the grep returned
+    nothing, the version was empty, and the step failed on a malformed URL
+    (run #9) -- the lucky outcome. Had it been a grep whose EMPTY result still
+    satisfied an `if`, the pin would simply have stopped being checked, and
+    nothing anywhere would have said so.
+
+    So: every live-build path the workflow names must exist.
+    """
+    wf = ROOT / ".github/workflows/vendor-dryrun.yml"
+    assert wf.is_file(), "the dry-run workflow is gone"
+    text = wf.read_text(encoding="utf-8")
+
+    missing = []
+    for m in re.finditer(r"live-build/[A-Za-z0-9._/-]+", text):
+        rel = m.group(0).rstrip(".,'\"")
+        if not (ROOT / rel).exists():
+            missing.append(rel)
+    assert not missing, (
+        "the dry-run references live-build paths that do not exist: %s. A grep "
+        "against a moved file returns nothing and checks nothing."
+        % sorted(set(missing)))
+
+
+def test_the_dryrun_reruns_the_installer_to_prove_it_is_idempotent():
+    """refresh-system runs it on every first boot, and an operator can run it
+    by hand. A one-shot installer would make the update path a single use."""
+    wf = (ROOT / ".github/workflows/vendor-dryrun.yml").read_text(encoding="utf-8")
+    runs = re.findall(r'sh -eu "\$INST"', wf)
+    assert len(runs) >= 2, (
+        "the dry-run executes the installer %d time(s). It must run it twice, "
+        "because refresh-system re-runs it on a machine that already has every "
+        "tool installed." % len(runs))
