@@ -109,8 +109,36 @@ apt-get update
 # below instead.
 apt-get install -y --no-install-recommends \
     docker-ce docker-compose-plugin docker-buildx-plugin \
-    kubectl \
+    kubectl kubeadm kubelet cri-tools kubernetes-cni \
     google-cloud-cli azure-cli
+
+# WHY kubeadm, kubelet, cri-tools AND kubernetes-cni, and not kubectl alone.
+#
+# The image could TALK to a Kubernetes cluster and could not BUILD one. kubectl
+# came from pkgs.k8s.io -- and the three packages that bootstrap a node live in
+# that same repo, already configured, already signed by the same pinned key.
+# `kubeadm init` needs all of them: without kubelet it stops at "kubelet not
+# found", without kubernetes-cni the node never goes Ready, and crictl
+# (cri-tools) is the only way to see what the runtime is doing when it does not.
+#
+# Confirmed against the repo rather than remembered: kubectl 1.31.14-1.1,
+# kubeadm 1.31.14-1.1, kubelet 1.31.14-1.1, cri-tools 1.31.1-1.1 and
+# kubernetes-cni 1.5.1-1.1 all resolve from it (vendor-probe.yml, run #1).
+#
+# KUBELET IS DISABLED ON PURPOSE. Debian policy enables a unit when its package
+# is installed, and a kubelet with no cluster to join crash-loops forever: every
+# Sysible Server would boot with a failing unit and a journal full of it, having
+# asked for no Kubernetes at all. `kubeadm init` and `kubeadm join` both run
+# `systemctl enable --now kubelet` themselves, so disabling it here costs
+# nothing and leaves a clean machine for everyone who never builds a cluster.
+systemctl disable kubelet 2>/dev/null || true
+rm -f /etc/systemd/system/multi-user.target.wants/kubelet.service 2>/dev/null || true
+if systemctl is-enabled kubelet 2>/dev/null | grep -q '^enabled'; then
+    echo "FATAL: kubelet is still enabled — every machine would boot a crash-looping" >&2
+    echo "       kubelet it was never asked for." >&2
+    exit 1
+fi
+echo "kubeadm/kubelet/cri-tools/kubernetes-cni installed; kubelet left disabled"
 
 # helm: official binary (get.helm.sh is Google-hosted, complete chain). Required.
 echo "== helm (official binary) =="
@@ -174,14 +202,33 @@ echo "k9s ok (sha256 verified)"
 # image without it does not match what was advertised -- the same rule k9s is
 # held to above. 2>/dev/null is gone with the best-effort: when this is allowed
 # to fail the build, the reason has to be visible.
+#
+# EZA IS THE ONE TOOL HERE THAT IS NOT VERIFIED, and that is not an oversight
+# in this file -- upstream publishes no checksum to verify against. The release
+# assets are the tarballs and zips and nothing else: no SHA256SUMS, no
+# per-asset .sha256, no signature (confirmed against the published asset list,
+# vendor-probe.yml run #1, eza v0.23.5). So there is nothing for verify_sha256
+# to read, and this install trusts TLS to github.com alone.
+#
+# That is a real gap and it is stated here rather than left to be inferred from
+# the absence of a verify_sha256 call. Every other binary in this file is
+# checked and fails closed. The fix is a sha256 pinned IN THIS REPOSITORY for a
+# chosen eza version -- which is what the note at the top of this file means by
+# "only checked-in pinned hashes would raise the bar against a fully compromised
+# CDN" -- and it needs a version decision, so it is tracked separately.
+#
+# eza is in Debian from trixie onward; on bookworm, which is what this image is
+# built from, the tarball is the only source.
 $CURL "https://github.com/eza-community/eza/releases/latest/download/eza_${GNU_ARCH}-unknown-linux-gnu.tar.gz" -o /tmp/eza.tgz \
     || { echo "ERROR: could not download eza for ${GNU_ARCH}." >&2; exit 1; }
 tar xz -C /usr/local/bin -f /tmp/eza.tgz \
     || { echo "ERROR: could not extract eza from its tarball." >&2; exit 1; }
 rm -f /tmp/eza.tgz
 echo "eza ok"
-sops_url=$($CURL https://api.github.com/repos/getsops/sops/releases/latest \
-    | grep -oE "https://[^\"]*linux\.${ARCH}" | head -1)
+# Resolve the VERSION, not just a download URL. The old code scraped a URL out
+# of the API response and installed it unverified -- see the block below.
+sops_ver=$($CURL https://api.github.com/repos/getsops/sops/releases/latest 2>/dev/null \
+    | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
 # REQUIRED. server.html calls sops "preinstalled" by name and lists it in the
 # page description; an ISO without it is advertising something it does not have.
 # PINNED FALLBACK, because the API is the fragile part, not sops.
@@ -193,18 +240,40 @@ sops_url=$($CURL https://api.github.com/repos/getsops/sops/releases/latest \
 # killed a nine-minute build (Workstation run #86). The same 403 appears in that
 # log against helm and opentofu, which carried on, because they had this.
 #
-# v3.13.3 is upstream's current release and the asset name is the one in their
-# own install instructions. The arm64 name follows the same pattern but is NOT
-# confirmed against the published asset list; if it is wrong the download fails,
-# which is exactly what happens today, so this cannot make anything worse. The
-# API path above stays first and keeps giving the real latest.
-[ -n "$sops_url" ] || sops_url="https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.${ARCH}"
-[ -n "$sops_url" ] \
-    || { echo "ERROR: no published sops release for linux.${ARCH}." >&2; exit 1; }
-$CURL "$sops_url" -o /usr/local/bin/sops \
-    || { echo "ERROR: could not download sops from $sops_url." >&2; exit 1; }
-chmod +x /usr/local/bin/sops
-echo "sops ok"
+# CONFIRMED, where it used to say otherwise. This comment read "the arm64 name
+# follows the same pattern but is NOT confirmed against the published asset
+# list". It is confirmed now: v3.13.3 is upstream's current release and that
+# release publishes exactly sops-v3.13.3.linux.amd64 and
+# sops-v3.13.3.linux.arm64, beside sops-v3.13.3.checksums.txt
+# (vendor-probe.yml run #1). So the fallback works on both architectures, which
+# is the whole point of having one. The API path above stays first and keeps
+# giving the real latest.
+[ -n "$sops_ver" ] || sops_ver=v3.13.3
+sops_base="https://github.com/getsops/sops/releases/download/${sops_ver}"
+sops_asset="sops-${sops_ver}.linux.${ARCH}"
+
+# VERIFIED, which it was not. This block used to be:
+#
+#     $CURL "$sops_url" -o /usr/local/bin/sops
+#     chmod +x /usr/local/bin/sops
+#
+# -- straight into the image with no checksum and no signature, in the one file
+# whose stated rule is that it "must never install a binary that was NOT
+# verified", and for the tool that handles SECRETS. Every other binary here is
+# checked and fails closed; sops was not, and nothing noticed because the test
+# that was supposed to catch it looked for a sha256 within 25 lines and found
+# k9s's.
+#
+# Upstream does publish one: sops-<tag>.checksums.txt sits beside the binaries
+# in the same release, with an entry per asset (confirmed against the published
+# asset list, vendor-probe.yml run #1). So there is no reason for this to be the
+# exception -- download to /tmp, verify, and only then install.
+$CURL "${sops_base}/${sops_asset}" -o /tmp/sops \
+    || { echo "ERROR: could not download sops from ${sops_base}/${sops_asset}." >&2; exit 1; }
+verify_sha256 /tmp/sops "${sops_base}/sops-${sops_ver}.checksums.txt" "$sops_asset"
+install -m0755 /tmp/sops /usr/local/bin/sops
+rm -f /tmp/sops
+echo "sops ok ($sops_ver $ARCH, sha256 verified)"
 
 # PowerShell — Microsoft's official .deb from the PowerShell GitHub releases,
 # which ships BOTH amd64 and arm64 (the Debian prod apt feed is amd64-only, so it

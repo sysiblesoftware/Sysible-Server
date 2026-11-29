@@ -211,3 +211,186 @@ def test_the_real_generator_puts_the_new_tools_in_the_toolkit_list():
             f"{pkg} reached the generated list; it is not in bookworm, so apt "
             f"would fail the ISO build with 'no installation candidate'"
         )
+
+
+# ---- the image can BUILD a cluster, not only talk to one ------------------
+VENDOR = ROOT / "live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot"
+
+
+def _logical_lines(path):
+    """Comment-stripped shell from `path`, continuations joined."""
+    out, buf = [], ""
+    for line in path.read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        buf += line.rstrip()
+        if buf.endswith("\\"):
+            buf = buf[:-1] + " "
+            continue
+        if buf.strip():
+            out.append(" ".join(buf.split()))
+        buf = ""
+    if buf.strip():
+        out.append(" ".join(buf.split()))
+    return out
+
+
+def _vendor_lines():
+    """The hook's shell, comments dropped and backslash continuations joined.
+
+    EVERY TEST BELOW WAS WRITTEN AS A SUBSTRING SCAN FIRST, AND EVERY ONE OF
+    THEM PASSED ITS OWN MUTATION. Removing kubeadm from the apt invocation left
+    the word in an `echo "kubeadm/kubelet/... installed"`. Replacing
+    `systemctl disable kubelet` with `true # systemctl disable kubelet` left the
+    string on a line whose `#` is not at the start. Pointing the CNI test at
+    /opt/cni/BOGUS left the real path in the `fail "..."` message beside it.
+    Three different ways for the same mistake: the file explains itself at
+    length, so its prose contains every string its code does.
+
+    Joining continuations is what makes the apt invocation checkable as one
+    unit, since the package list spans several lines ending in `\\`.
+    """
+    out, buf = [], ""
+    for line in VENDOR.read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        buf += line.rstrip()
+        if buf.endswith("\\"):
+            buf = buf[:-1] + " "
+            continue
+        if buf.strip():
+            out.append(" ".join(buf.split()))
+        buf = ""
+    if buf.strip():
+        out.append(" ".join(buf.split()))
+    return out
+
+
+@pytest.mark.parametrize("pkg", ["kubeadm", "kubelet", "cri-tools", "kubernetes-cni"])
+def test_the_node_bootstrap_packages_are_installed(pkg):
+    """kubectl could talk to a cluster; nothing could build one.
+
+    All four live in pkgs.k8s.io -- the repo kubectl already came from, already
+    configured and signed by the same pinned key -- and `kubeadm init` needs
+    all four: without kubelet it stops at "kubelet not found", without
+    kubernetes-cni a node joins and never goes Ready, and crictl is the only
+    way to see what the runtime is doing when it does not.
+
+    Checked against the apt INVOCATION, not the file.
+    """
+    installs = [l for l in _vendor_lines()
+                if re.search(r"\bapt-get\s+install\b", l)]
+    assert installs, "nothing in the hook installs any package"
+    assert any(re.search(rf"(?<![\w.-]){re.escape(pkg)}(?![\w.-])", l)
+               for l in installs), (
+        f"{pkg} is not in any apt-get install invocation, so this image cannot "
+        f"bootstrap a Kubernetes node"
+    )
+
+
+def test_kubelet_ships_disabled():
+    """Installed, because kubeadm needs it. Disabled, because Debian policy
+    enables a unit on install and a kubelet with no cluster to join crash-loops
+    forever -- on every machine, including the overwhelming majority that never
+    build a cluster. kubeadm enables it itself when it is actually used."""
+    disables = [l for l in _vendor_lines()
+                if re.match(r"systemctl\s+disable\s+kubelet\b", l)]
+    assert disables, (
+        "no line disables kubelet, so every machine would boot a crash-looping "
+        "kubelet it was never asked for"
+    )
+    # ...and the disable is a `|| true`, so its failure is silent unless the
+    # EFFECT is checked.
+    checks = [l for l in _logical_lines(VERIFY)
+              if "multi-user.target.wants/kubelet.service" in l
+              and ("fail" in l or "-L" in l)]
+    assert checks, "nothing asserts kubelet ended up disabled"
+
+
+def test_the_cni_plugins_are_asserted():
+    """kubernetes-cni unpacks into /opt/cni/bin and installs no program on
+    PATH, so the verify loop cannot see it. Without the plugins a node joins a
+    cluster and never becomes Ready, which reads as a network fault.
+
+    Matched on the TEST construct, because the failure message beside it names
+    the same path.
+    """
+    tests = [l for l in _logical_lines(VERIFY)
+             if re.search(r"\[\s*-d\s+/opt/cni/bin\s*\]", l)]
+    assert tests, (
+        "nothing tests for /opt/cni/bin, so an image whose kubernetes-cni did "
+        "not unpack would ship and its nodes would never become Ready"
+    )
+
+
+@pytest.mark.parametrize("tool", ["kubeadm", "crictl"])
+def test_the_verify_loop_covers_the_bootstrap_tools(tool):
+    assert tool in _verified_tools(), f"{tool} is promised but never asserted"
+
+
+# ---- supply chain: every downloaded binary is verified before it is installed
+# The hook's own rule is that it "must never install a binary that was NOT
+# verified". eza is the single exception, and only because upstream publishes no
+# checksum at all to verify against (confirmed against the published asset
+# list). Anything else appearing here is a regression.
+# /dev/null is not an artifact: the hook curls to it to test reachability.
+NOT_AN_ARTIFACT = {"/dev/null"}
+
+# eza: upstream publishes NO checksum of any kind to verify against -- not a
+#   SHA256SUMS, not a per-asset .sha256, not a signature (confirmed against the
+#   published asset list, vendor-probe.yml run #1, v0.23.5). There is nothing
+#   for verify_sha256 to read.
+# powershell: NOT yet confirmed either way. Microsoft's PowerShell releases
+#   were not in the probe's list, so whether a checksum ships beside the .deb is
+#   unknown -- and an unknown is not a licence to write a URL and hope. It is
+#   listed here, openly, rather than quietly passing: the entry is the record
+#   that this one is still unverified and why.
+UNVERIFIED_BY_NECESSITY = {"/tmp/eza.tgz", "/tmp/powershell.deb"}
+
+
+def test_every_downloaded_artifact_is_verified_before_it_is_installed():
+    """Artifact by artifact, not by proximity.
+
+    THIS TEST'S FIRST VERSION LOOKED FOR A sha256 WITHIN 25 LINES OF EACH
+    INSTALL, and that is how it missed a live one: sops was downloaded straight
+    into /usr/local/bin with no checksum and no signature -- the secrets tool,
+    in the file whose premise is fail-closed verification -- and the window
+    picked up k9s's sha256sum a few lines earlier and cleared it.
+
+    So the artifact is tracked instead: every path something is downloaded TO
+    must appear in a verification for that same path.
+    """
+    lines = _vendor_lines()
+
+    downloads = {}
+    for l in lines:
+        for m in re.finditer(r"-o\s+(/\S+)", l):
+            downloads.setdefault(m.group(1), l)
+    assert downloads, "no downloads found — the parse is broken"
+
+    verified = set()
+    for l in lines:
+        if "verify_sha256" in l or "sha256sum" in l:
+            for m in re.finditer(r"(/\S+)", l):
+                verified.add(m.group(1))
+
+    unverified = sorted(set(downloads) - verified
+                        - UNVERIFIED_BY_NECESSITY - NOT_AN_ARTIFACT)
+    assert not unverified, (
+        "these artifacts are downloaded and never checked against a published "
+        "checksum: %s. The hook's rule is that it must never install a binary "
+        "it did not verify." % unverified
+    )
+
+
+def test_nothing_is_downloaded_straight_into_the_image():
+    """A download that lands directly on an executable path cannot be verified
+    before it is live -- by the time you could check it, it is already the
+    program. sops did exactly this (`-o /usr/local/bin/sops`), which is why the
+    rule is now structural: download to /tmp, verify, then install."""
+    offenders = [l for l in _vendor_lines()
+                 if re.search(r"-o\s+/usr(/local)?/s?bin/", l)]
+    assert not offenders, (
+        "these download straight onto an executable path instead of to /tmp, "
+        "so there is no point at which they could be verified: %s" % offenders
+    )

@@ -233,7 +233,8 @@ for _t in docker kubectl helm k9s tofu ansible ansible-playbook podman \
           git curl openssl nft jq \
           sops eza pwsh \
           az gcloud virsh qemu-img age gh \
-          yq socat git-lfs shellcheck rclone wg; do
+          yq socat git-lfs shellcheck rclone wg \
+          kubeadm crictl; do
     command -v "$_t" >/dev/null 2>&1 \
         || fail "$_t is NOT in the image, but the product pages list it as included"
 done
@@ -330,6 +331,28 @@ grep -q '^ConditionKernelCommandLine=!boot=live$' \
 # ...and the on-demand way back in, for a machine that declined updates.
 [ -x /usr/local/bin/sysible-refresh ] \
     || fail "/usr/local/bin/sysible-refresh is missing — an operator who declined updates during the install would have no supported way to run one"
+# THE IMAGE CAN BUILD A CLUSTER, not only talk to one.
+#
+# kubeadm and crictl are checked by the loop above. These two are not programs
+# on PATH, so they need their own assertions -- and both are the difference
+# between `kubeadm init` working and failing halfway.
+echo "== sysible-verify: Kubernetes node bootstrap =="
+# kubernetes-cni unpacks the CNI plugins here. Without them a node joins and
+# never goes Ready, which looks like a network problem and is a missing package.
+[ -d /opt/cni/bin ] && [ -n "$(ls -A /opt/cni/bin 2>/dev/null)" ] \
+    || fail "/opt/cni/bin is empty — kubernetes-cni did not land, so a node would join a cluster and never become Ready"
+# ...and kubelet must be INSTALLED but NOT ENABLED. Installed, because
+# `kubeadm init` stops at "kubelet not found" without it. Not enabled, because
+# Debian policy enables a unit on install and a kubelet with no cluster to join
+# crash-loops forever -- on every machine, including the overwhelming majority
+# that never build a cluster. kubeadm enables it itself when it is actually used.
+command -v kubelet >/dev/null 2>&1 \
+    || fail "kubelet is not in the image — kubeadm init would stop at 'kubelet not found'"
+if [ -L /etc/systemd/system/multi-user.target.wants/kubelet.service ]; then
+    fail "kubelet is ENABLED — every machine would boot a crash-looping kubelet it was never asked for"
+fi
+echo "sysible-verify: OK — kubeadm, crictl, CNI plugins present; kubelet installed and disabled."
+
 echo "sysible-verify: OK — all four first-boot unit files and workers shipped, update ordered before the platform (9600 checks they are enabled)."
 
 echo "sysible-verify: OK — kubectl, helm, k9s, tofu, compose and the SLOP prerequisites are all present."

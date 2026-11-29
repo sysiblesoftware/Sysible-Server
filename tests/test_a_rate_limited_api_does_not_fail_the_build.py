@@ -55,10 +55,10 @@ def test_the_hook_still_fetches_through_that_api():
         "only %d api.github.com fetches found — the scan has stopped working, "
         "not the hook stopped using the API" % len(fetches))
     names = {v for _, v, _ in fetches}
-    assert {"helm_ver", "tofu_ver", "sops_url", "pwsh_ver"} <= names, names
+    assert {"helm_ver", "tofu_ver", "sops_ver", "pwsh_ver"} <= names, names
 
 
-@pytest.mark.parametrize("which", ["helm_ver", "tofu_ver", "sops_url", "pwsh_ver"])
+@pytest.mark.parametrize("which", ["helm_ver", "tofu_ver", "sops_ver", "pwsh_ver"])
 def test_every_api_fetch_has_a_pinned_fallback(which):
     """A 403 must pick a known-good version, not kill the build."""
     for _, var, following in _api_fetches():
@@ -78,19 +78,54 @@ def test_every_api_fetch_has_a_pinned_fallback(which):
 
 
 def test_the_sops_fallback_points_at_a_real_asset():
-    """The fallback is only worth having if the URL is right. The amd64 asset
-    name is upstream's own, from their install instructions; the ${ARCH}
-    substitution is what makes it work for the architecture being built."""
+    """The fallback is only worth having if it resolves to something real.
+
+    RESTRUCTURED WITH THE CODE IT CHECKS. This used to look for a whole pinned
+    URL in a single `sops_url="..."` assignment, because that is how the hook
+    was written: it scraped a download URL out of the API response and
+    installed it with no verification at all. The install now resolves a
+    VERSION the way helm, opentofu and powershell already did, and builds the
+    asset URL and the checksums URL from it -- so the thing to check is that
+    the pinned version and the asset name are built from the same tag.
+
+    Confirmed upstream rather than assumed: v3.13.3 publishes
+    sops-v3.13.3.linux.amd64, sops-v3.13.3.linux.arm64 and
+    sops-v3.13.3.checksums.txt (vendor-probe.yml run #1).
+    """
     src = HOOK.read_text(encoding="utf-8")
-    m = re.search(r'sops_url="(https://github\.com/getsops/sops/releases/download/[^"]+)"', src)
-    assert m, "no pinned sops URL found"
-    url = m.group(1)
-    assert "/releases/download/v" in url, url
-    assert url.endswith("linux.${ARCH}"), (
-        "the fallback hardcodes an architecture instead of following ${ARCH}: %s" % url)
-    tag = re.search(r"/download/(v[0-9.]+)/", url).group(1)
-    assert "sops-%s.linux" % tag in url, (
-        "the tag and the asset name disagree, so the URL is a 404: %s" % url)
+    m = re.search(r'\[\s*-n\s+"\$sops_ver"\s*\]\s*\|\|\s*sops_ver=(v[0-9.]+)', src)
+    assert m, "no pinned sops version found"
+    tag = m.group(1)
+
+    base = re.search(r'sops_base="([^"]+)"', src)
+    asset = re.search(r'sops_asset="([^"]+)"', src)
+    assert base and asset, "the sops URL is no longer built from a base and an asset"
+    assert "getsops/sops/releases/download" in base.group(1), base.group(1)
+    assert "${sops_ver}" in base.group(1), (
+        "the base URL does not follow the resolved version, so the API's answer "
+        "and the download would disagree: %s" % base.group(1))
+    assert "${sops_ver}" in asset.group(1) and "${ARCH}" in asset.group(1), (
+        "the asset name hardcodes a version or an architecture instead of "
+        "following the resolved ones: %s" % asset.group(1))
+    assert asset.group(1).startswith("sops-"), asset.group(1)
+
+
+def test_the_sops_download_is_verified_before_it_is_installed():
+    """The reason the block above was restructured at all.
+
+    sops was downloaded straight into /usr/local/bin with no checksum and no
+    signature -- the SECRETS tool, in the one file whose stated rule is that it
+    "must never install a binary that was NOT verified", while every other
+    binary in it fails closed. Upstream publishes a checksums file beside the
+    release, so there was never a reason for the exception.
+    """
+    src = HOOK.read_text(encoding="utf-8")
+    code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    assert "-o /usr/local/bin/sops" not in code, (
+        "sops is downloaded straight onto its executable path again, so there "
+        "is no point at which it could be verified")
+    assert re.search(r"verify_sha256\s+/tmp/sops\s+\S*checksums", code), (
+        "the sops download is not checked against upstream's checksums file")
 
 
 def test_the_api_is_still_tried_first():
@@ -102,8 +137,9 @@ def test_the_api_is_still_tried_first():
     # lines earlier — so it compared two unrelated positions and failed on
     # correct code.
     api_at = src.index("api.github.com/repos/getsops/sops")
-    pin_at = src.index("getsops/sops/releases/download/v")
-    assert api_at < pin_at, "the pinned URL is used before the API is consulted"
+    # The pin is a VERSION now, not a whole URL, so that is what to locate.
+    pin_at = re.search(r'\[\s*-n\s+"\$sops_ver"\s*\]\s*\|\|\s*sops_ver=', src).start()
+    assert api_at < pin_at, "the pinned version is used before the API is consulted"
 
 
 def test_the_comment_does_not_still_call_them_best_effort():

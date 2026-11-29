@@ -92,7 +92,8 @@ jobs:
                    gitleaks/gitleaks gruntwork-io/terragrunt \
                    terraform-linters/tflint grafana/k6 astral-sh/uv \
                    wagoodman/dive nektos/act aquasecurity/trivy \
-                   anchore/syft derailed/k9s eza-community/eza getsops/sops; do
+                   anchore/syft derailed/k9s eza-community/eza getsops/sops \
+                   PowerShell/PowerShell; do
             probe "$r"
           done
 
