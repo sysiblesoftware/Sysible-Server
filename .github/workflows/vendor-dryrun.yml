@@ -18,6 +18,24 @@ name: Dry-run the vendor tool installs
 
 on:
   workflow_dispatch:
+  # WEEKLY, because a pin nobody re-checks is a constant that rots.
+  #
+  # This file verifies things that live in the repository and change OUTSIDE it:
+  # eza's pinned sha256, twelve Tier B versions, the API fallbacks for helm,
+  # opentofu, sops, kubectx and uv, the Microsoft repo's signing fingerprint, and
+  # every asset NAME upstream publishes. None of that is under our control, and
+  # the projects do not agree on how to spell an architecture -- trivy says
+  # Linux-64bit, act says x86_64, gitleaks says x64.
+  #
+  # Until now this ran only on dispatch or on a pull request touching the files,
+  # so a tool that renamed its asset, or an upstream that moved a release, would
+  # be discovered 21 minutes into an ISO build somebody was waiting on. That has
+  # already happened here more than once.
+  #
+  # Tuesday 04:23 UTC: a non-zero minute because GitHub's scheduler is busiest on
+  # the hour, and well clear of 14:00-17:00 UTC when runners are most contended.
+  schedule:
+    - cron: '23 4 * * 2'
   pull_request:
     paths:
       - 'live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot'

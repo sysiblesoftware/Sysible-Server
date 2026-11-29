@@ -1,0 +1,37 @@
+# Fire the vendor-binary refresh a few minutes after boot, off the boot path.
+#
+# WHY A TIMER AND NOT AN ORDERED UNIT. The refresh used to run inline inside
+# sysible-refresh-firstboot.service, which is Type=oneshot, has
+# TimeoutStartSec=1200, and is ordered Before= the platform install. That put
+# twenty-one verified downloads into a budget already holding dpkg --configure,
+# an apt update and up to three full-upgrade attempts, with SLOP queued behind
+# the lot. Reordering it after the platform install would not have worked either,
+# because refresh-system deletes updates.wanted on every exit path, so anything
+# gated on that flag and ordered later never runs.
+#
+# A timer sidesteps both problems: timers.target does not wait for the units it
+# activates, so boot and login are unaffected no matter how slow the download is.
+#
+# OnBootSec=5min, not immediately: the platform install and the first login are
+# what the operator is waiting for, and a CLI tool being five minutes out of date
+# is worth nothing next to either.
+#
+# ONCE PER BOOT, not periodically. The service clears its flag only on success,
+# so a failed refresh retries at the next boot and a successful one does not run
+# again. Making this OnUnitActiveSec=1w would keep the toolchain genuinely
+# current on a long-lived machine, which is the real fix for staleness -- but it
+# would also mean every Sysible host pulling twenty-one binaries from GitHub
+# unattended, every week, with the chance of moving a working toolchain under
+# somebody mid-task. That is a product decision, not a detail to slip in here.
+[Unit]
+Description=Refresh the vendor binaries shortly after boot
+Documentation=https://sysible.com
+ConditionKernelCommandLine=!boot=live
+
+[Timer]
+OnBootSec=5min
+AccuracySec=1min
+Unit=sysible-vendor-refresh.service
+
+[Install]
+WantedBy=timers.target

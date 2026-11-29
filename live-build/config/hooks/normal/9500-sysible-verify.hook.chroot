@@ -315,6 +315,32 @@ for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
     [ -f "/usr/lib/systemd/system/$_u.service" ] \
         || fail "$_u.service is not in the image"
 done
+
+# The vendor refresh is a service AND a timer, so it cannot join the loop above
+# (that one only looks for .service files). Both must ship: the timer is what
+# starts it, and 9600 enables the timer rather than the service on purpose.
+#
+# Checked here as files, and in 9600 as enables -- 9600 does the enabling, and
+# hooks run in lexical order, so this file cannot see the symlinks yet.
+# Asserting enable-state here is what cost Workstation its ISO run #33.
+[ -f /usr/lib/systemd/system/sysible-vendor-refresh.service ] \
+    || fail "sysible-vendor-refresh.service is not in the image — the vendor binaries in /usr/local/bin could never be refreshed after install"
+[ -f /usr/lib/systemd/system/sysible-vendor-refresh.timer ] \
+    || fail "sysible-vendor-refresh.timer is not in the image — the refresh service would exist with nothing to start it"
+
+# The service must NOT declare [Install], or `systemctl enable` could put it in
+# multi-user.target.wants, where a Type=oneshot unit holds the target open for
+# the duration of twenty-one downloads. It is started by its timer, and only by
+# its timer.
+if grep -q '^\[Install\]' /usr/lib/systemd/system/sysible-vendor-refresh.service; then
+    fail "sysible-vendor-refresh.service declares [Install] — enabling it would put a oneshot full of downloads on the boot path, which the timer exists to prevent"
+fi
+
+# And it must not be gated on updates.wanted. refresh-system deletes that flag
+# on every exit path it has, so a unit waiting on it would silently never run.
+if grep -q 'ConditionPathExists=/etc/sysible/updates.wanted' /usr/lib/systemd/system/sysible-vendor-refresh.service; then
+    fail "sysible-vendor-refresh.service is gated on updates.wanted, which refresh-system removes before this unit could ever see it — the refresh would never run and would look wired up"
+fi
 # install-vendor-tools is in this list for more than tidiness: it is what
 # refresh-system calls to UPDATE the twenty-odd binaries in /usr/local/bin
 # that apt does not own. Without it in the image those tools are frozen at

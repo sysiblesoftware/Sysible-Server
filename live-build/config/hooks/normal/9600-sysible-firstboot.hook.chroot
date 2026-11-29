@@ -48,6 +48,25 @@ systemctl enable sysible-apps-firstboot.service 2>/dev/null || true
 
 echo "sysible-firstboot: enabled first-boot install of installer-selected apps"
 
+# --- refresh the vendor binaries, OFF the boot path --------------------------
+# The twenty-odd tools in /usr/local/bin have no apt repo, so apt cannot upgrade
+# them and they would stay at the shipped version for the life of the install.
+# The shared installer can refresh them; the only question was WHEN.
+#
+# A TIMER, not a unit on the boot path. The refresh briefly ran inline from
+# refresh-system, inside a Type=oneshot unit with TimeoutStartSec=1200 ordered
+# Before= the apps install -- putting twenty-one verified downloads in front of
+# SLOP, where a slow link gets the unit killed part-way. Reordering it later
+# would have been worse than useless: refresh-system deletes updates.wanted on
+# every exit path, so a unit gated on that flag and ordered after it never runs.
+#
+# Only the TIMER is enabled. The service deliberately has no [Install] section,
+# so it cannot land in multi-user.target.wants, where a oneshot would hold the
+# target open until every download finished.
+chmod 0755 /usr/lib/sysible/install-vendor-tools 2>/dev/null || true
+systemctl enable sysible-vendor-refresh.timer 2>/dev/null || true
+echo "sysible-firstboot: enabled the vendor-binary refresh timer"
+
 # --- verify the EFFECT of this hook's own enables ---------------------------
 # Every `systemctl enable` above ends in `2>/dev/null || true`, which is right
 # (a build must not die because systemd is unhappy in a chroot) and means a
@@ -63,4 +82,14 @@ for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
     [ -L "/etc/systemd/system/multi-user.target.wants/$_u.service" ] \
         || _fbfail "$_u.service is not enabled — nothing created its multi-user.target.wants symlink, so it will never run on a first boot and the failure would be invisible"
 done
-echo "sysible-firstboot: verified — all four first-boot units are enabled"
+# The timer's symlink lands under timers.target.wants, not multi-user, so it
+# needs its own check rather than another name in the loop above. And the
+# service must NOT appear in multi-user.target.wants: if anything put it there,
+# a Type=oneshot unit would hold the target open for the whole download, which
+# is precisely the failure this timer was introduced to remove.
+[ -L /etc/systemd/system/timers.target.wants/sysible-vendor-refresh.timer ] \
+    || _fbfail "sysible-vendor-refresh.timer is not enabled — the vendor binaries in /usr/local/bin would never be refreshed on this machine, and nothing would say so"
+if [ -L /etc/systemd/system/multi-user.target.wants/sysible-vendor-refresh.service ]; then
+    _fbfail "sysible-vendor-refresh.service is wired into multi-user.target — as a oneshot it would hold up boot for twenty-one downloads, which is what the timer exists to avoid"
+fi
+echo "sysible-firstboot: verified — four first-boot units enabled, vendor refresh on its timer and off the boot path"

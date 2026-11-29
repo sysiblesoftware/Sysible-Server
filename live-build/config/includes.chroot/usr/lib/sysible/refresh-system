@@ -157,41 +157,42 @@ else
     exit 0
 fi
 
-# THE VENDOR BINARIES, which until now this script could only apologise for.
+# THE VENDOR BINARIES ARE REFRESHED BY A TIMER, NOT HERE. This is a correction.
 #
 # helm, tofu, k9s, eza, sops, stern, kustomize, argocd, flux, gitleaks,
-# terragrunt, tflint, k6, dive, act, trivy, syft, kubectx, kubens and uv are not
-# apt packages on this image -- they have no apt repo, so the build installs them
-# as binaries in /usr/local/bin. apt cannot upgrade a file it does not own, so a
-# full-upgrade left every one of them at the version the ISO shipped, for the
-# life of the install.
+# terragrunt, tflint, k6, dive, act, trivy, syft, kubectx, kubens and uv have no
+# apt repo, so the build installs them as binaries in /usr/local/bin and apt
+# cannot upgrade a file it does not own. One shared installer now handles both
+# the build and the update, which is what made refreshing them possible at all.
 #
-# This block used to print a note saying exactly that and stop, because updating
-# them would have meant a SECOND copy of the build's verify-and-fail-closed
-# logic -- and that logic is the part this project has already got wrong twice.
-# There is now one copy of it, in /usr/lib/sysible/install-vendor-tools, used by
-# the build hook and by this script, so the install path and the update path
-# cannot drift.
+# But it was called INLINE from here, and that was wrong.
+# sysible-refresh-firstboot.service is Type=oneshot with TimeoutStartSec=1200 and
+# ordered Before= the platform install, so twenty-one verified downloads were
+# added to a budget already covering dpkg --configure, an apt update and up to
+# three full-upgrade attempts -- with SLOP waiting behind all of it. On a slow
+# link systemd kills the unit part-way and the thing the operator actually asked
+# for is late.
 #
-# NON-FATAL ON PURPOSE. This runs on a first boot; a flaky download must not
-# turn into a failed boot or a machine with no platform. The script itself is
-# fail-closed, so a tool it cannot verify is not installed -- the worst case
-# here is that some tools are refreshed and some are left exactly as the ISO
-# shipped them, which is where they were anyway. It is safe to run again, and
-# the message below says so.
+# IT COULD NOT JUST BE REORDERED. Every exit path in this script removes $WANT,
+# so a unit gated on updates.wanted and ordered after this one would silently
+# never run. That is why there is a flag of its own, set here and cleared by the
+# unit that consumes it.
+#
+# sysible-vendor-refresh.timer fires five minutes after boot and pulls in
+# sysible-vendor-refresh.service, so the downloads happen off the boot path
+# entirely: nothing waits for them, and a failure retries on the next boot
+# because the flag is only cleared when the installer succeeds.
+#
+# Consent is unchanged. This line is reached only because updates were asked
+# for, so an operator who declined them still gets no vendor downloads.
 if [ -x /usr/lib/sysible/install-vendor-tools ]; then
-    echo "--- refreshing vendor binaries (no apt repo; verified against upstream checksums) ---"
-    if /usr/lib/sysible/install-vendor-tools; then
-        echo "vendor binaries refreshed"
-    else
-        echo "note: the vendor binary refresh did not finish (exit $?)."
-        echo "note: anything it could not verify was NOT installed, so the tools are"
-        echo "note: either updated or still the shipped version — never unverified."
-        echo "note: re-run it any time with: sudo /usr/lib/sysible/install-vendor-tools"
-    fi
+    mkdir -p "$ETC" 2>/dev/null || true
+    : > "$ETC/vendor-refresh.wanted"
+    echo "vendor binaries: queued for sysible-vendor-refresh.timer, 5 minutes after boot"
+    echo "note: to do it now instead: sudo /usr/lib/sysible/install-vendor-tools"
 else
-    # Not fatal, but worth saying: on an image where this is missing, those
-    # twenty-odd tools are frozen and nothing will ever move them.
+    # Not fatal, but worth saying: on an image missing this, those twenty-odd
+    # tools are frozen and nothing will ever move them.
     echo "note: /usr/lib/sysible/install-vendor-tools is not present, so the vendor"
     echo "note: binaries in /usr/local/bin cannot be refreshed on this machine."
 fi

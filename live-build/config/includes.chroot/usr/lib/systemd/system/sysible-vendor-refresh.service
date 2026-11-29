@@ -1,0 +1,42 @@
+# Refresh the vendor binaries that apt cannot manage.
+#
+# Twenty-odd tools on this image are binaries in /usr/local/bin with no apt
+# repository behind them: helm, tofu, k9s, eza, sops, stern, kustomize, argocd,
+# flux, gitleaks, terragrunt, tflint, k6, dive, act, trivy, syft, kubectx,
+# kubens and uv. apt cannot upgrade a file it does not own, so without this they
+# stay at whatever the ISO shipped for the life of the install.
+#
+# NOT WantedBy ANY TARGET, on purpose. This unit is started only by
+# sysible-vendor-refresh.timer. It is not in multi-user.target.wants, because a
+# Type=oneshot unit there holds the target open until it finishes, and finishing
+# means twenty-one verified downloads. That is exactly the mistake this unit
+# exists to undo: the refresh used to run inline from refresh-system, inside a
+# unit ordered Before= the platform install, so SLOP waited behind the downloads
+# and a slow link got the whole thing killed at the 1200-second timeout.
+#
+# THE FLAG IS NOT updates.wanted, and that matters. refresh-system removes
+# updates.wanted on every exit path it has, so a unit gated on that flag and
+# ordered after it would never run at all -- it would look wired up and do
+# nothing. refresh-system writes vendor-refresh.wanted instead, which this unit
+# consumes and clears.
+#
+# ExecStartPost only runs when ExecStart succeeded, so a failed refresh leaves
+# the flag in place and the timer tries again on the next boot. The installer is
+# fail-closed: anything it cannot verify against upstream's published checksum
+# is not installed, so a partial run leaves tools either updated or exactly as
+# the image shipped them -- never unverified.
+[Unit]
+Description=Refresh the vendor binaries apt cannot manage
+Documentation=https://sysible.com
+ConditionKernelCommandLine=!boot=live
+ConditionPathExists=/etc/sysible/vendor-refresh.wanted
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1800
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/usr/lib/sysible/install-vendor-tools
+ExecStartPost=/bin/rm -f /etc/sysible/vendor-refresh.wanted

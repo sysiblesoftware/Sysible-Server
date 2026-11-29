@@ -123,24 +123,113 @@ def test_the_build_hook_no_longer_downloads_tools_itself():
         "shared installer, or refresh-system will not update them." % offenders)
 
 
-def test_refresh_system_runs_the_same_installer():
-    code = _code(REFRESH)
-    assert "/usr/lib/sysible/install-vendor-tools" in code, (
-        "refresh-system does not run the shared installer, so a full-upgrade "
-        "still leaves every vendor binary at the shipped version")
+SERVICE = LB / "config/includes.chroot/usr/lib/systemd/system/sysible-vendor-refresh.service"
+TIMER = LB / "config/includes.chroot/usr/lib/systemd/system/sysible-vendor-refresh.timer"
 
 
-def test_a_failed_refresh_cannot_break_a_first_boot():
-    """refresh-system runs from a first-boot unit. The installer is fail-closed,
-    so the worst case is 'some tools not updated' -- which must not escalate
-    into a failed boot or a machine with no platform."""
+def _invokes(path, target):
+    """Lines in `path` whose COMMAND is `target`, not merely lines mentioning it.
+
+    THE DISTINCTION IS THE WHOLE POINT. The previous version of the test below
+    asserted `"/usr/lib/sysible/install-vendor-tools" in code` for
+    refresh-system, and went on passing after refresh-system stopped running it
+    -- because the path is still there in an `[ -x ... ]` guard. It claimed a
+    behaviour that had been deliberately removed.
+    """
+    out = []
+    for l in _code(path).splitlines():
+        if re.match(r"\s*(sh\s+)?\"?" + re.escape(target) + r"\"?(\s+\S.*)?\s*$", l):
+            out.append(l.strip())
+    return out
+
+
+def test_refresh_system_hands_the_vendor_refresh_off_instead_of_running_it():
+    """It must NOT run the installer itself, and that is a fix, not a loss.
+
+    refresh-system is started by sysible-refresh-firstboot.service: Type=oneshot,
+    TimeoutStartSec=1200, and on Server ordered Before= the platform install.
+    Running twenty-one verified downloads inside that budget -- which already
+    covers dpkg --configure, an apt update and up to three full-upgrade attempts
+    -- put SLOP behind the downloads and got the unit killed part-way on a slow
+    link.
+    """
+    calls = _invokes(REFRESH, "/usr/lib/sysible/install-vendor-tools")
+    assert not calls, (
+        "refresh-system runs the vendor installer inline again: %s. That puts "
+        "twenty-one downloads inside a first-boot oneshot that other things are "
+        "ordered behind. It should write the handoff flag and let "
+        "sysible-vendor-refresh.timer do the work." % calls)
+
     code = _code(REFRESH)
-    block = code[code.index("install-vendor-tools"):]
-    head = block[:400]
-    assert ("if /usr/lib/sysible/install-vendor-tools" in code
-            or "else" in head), (
-        "refresh-system does not handle a non-zero exit from the installer; on "
-        "a flaky network the first boot would fail instead of carrying on")
+    assert "vendor-refresh.wanted" in code, (
+        "refresh-system no longer writes the handoff flag, so the vendor refresh "
+        "unit's condition never becomes true and the binaries are frozen again -- "
+        "with nothing anywhere reporting it")
+
+
+def test_the_handoff_flag_is_spelled_the_same_in_both_files():
+    """A typo here is a silent no-op, and that is the trap this design has.
+
+    refresh-system WRITES the flag and the unit READS it. If the two names ever
+    disagree, the unit's ConditionPathExists is simply never satisfied: no error,
+    no failed unit, no journal line -- the refresh just never happens, and
+    everything looks correctly wired.
+
+    This is not theoretical. The first attempt at this gated the unit on
+    updates.wanted, which refresh-system deletes on every exit path it has, so
+    the unit could never have run even once.
+    """
+    m = re.search(r"ConditionPathExists=(\S+)", SERVICE.read_text(encoding="utf-8"))
+    assert m, "the vendor refresh unit has no ConditionPathExists at all, so it "\
+              "would run on every boot regardless of consent"
+    unit_flag = m.group(1)
+
+    assert unit_flag != "/etc/sysible/updates.wanted", (
+        "the unit is gated on updates.wanted, which refresh-system removes before "
+        "this unit could ever see it — the refresh would never run")
+
+    name = unit_flag.rsplit("/", 1)[-1]
+    written = [l for l in _code(REFRESH).splitlines() if name in l and ">" in l]
+    assert written, (
+        "the unit waits for %s but nothing in refresh-system writes it. The "
+        "condition would never be satisfied and the refresh would never run, "
+        "silently." % unit_flag)
+
+
+def test_the_vendor_refresh_is_not_on_the_boot_path():
+    """A Type=oneshot unit in multi-user.target.wants holds the target open."""
+    svc = SERVICE.read_text(encoding="utf-8")
+    tmr = TIMER.read_text(encoding="utf-8")
+
+    assert not re.search(r"^\[Install\]", svc, re.M), (
+        "sysible-vendor-refresh.service declares [Install]. Enabling it would put "
+        "a oneshot full of downloads into a boot target, which is exactly what "
+        "moving it onto a timer was meant to prevent.")
+
+    assert re.search(r"^Type=oneshot", svc, re.M), (
+        "the service is not Type=oneshot, so ExecStartPost would clear the "
+        "handoff flag before the installer had finished")
+
+    assert re.search(r"^Unit=sysible-vendor-refresh\.service", tmr, re.M), (
+        "the timer does not point at the service, so nothing starts it")
+    assert re.search(r"^WantedBy=timers\.target", tmr, re.M), (
+        "the timer is not WantedBy=timers.target, so enabling it does nothing")
+    assert re.search(r"^OnBootSec=", tmr, re.M), (
+        "the timer has no OnBootSec, so it would never fire after a boot")
+
+
+def test_the_flag_is_cleared_only_when_the_refresh_succeeded():
+    """Otherwise a failed refresh is never retried, or a successful one repeats."""
+    svc = SERVICE.read_text(encoding="utf-8")
+    m = re.search(r"^ExecStartPost=(.+)$", svc, re.M)
+    assert m, (
+        "nothing clears the handoff flag, so the refresh would run again on "
+        "every single boot for the life of the machine")
+    assert "rm" in m.group(1) and "vendor-refresh.wanted" in m.group(1), m.group(1)
+    assert not m.group(1).lstrip().startswith("-"), (
+        "the flag is cleared with a '-' prefix, which ignores failure; it must "
+        "be cleared only when ExecStart actually succeeded, so that a failed "
+        "refresh is retried on the next boot")
 
 
 def test_the_verify_hook_requires_the_installer_in_the_image():
