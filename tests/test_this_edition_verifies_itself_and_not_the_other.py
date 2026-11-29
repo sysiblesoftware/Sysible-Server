@@ -113,6 +113,9 @@ PROVIDES = {
     "podman": "podman", "git": "git", "curl": "curl", "openssl": "openssl",
     "nft": "nftables", "jq": "jq", "sops": "sops", "eza": "eza",
     "pwsh": "powershell", "codium": "codium",
+    # aws comes from Debian's awscli (arch:all, v2) -- the binary and the
+    # package are not the same word, which is the whole reason this map exists.
+    "aws": "awscli",
     "az": "azure-cli", "gcloud": "google-cloud-cli", "virsh": "libvirt-clients",
     "qemu-img": "qemu-utils", "age": "age", "gh": "gh",
     "yq": "yq", "socat": "socat", "git-lfs": "git-lfs",

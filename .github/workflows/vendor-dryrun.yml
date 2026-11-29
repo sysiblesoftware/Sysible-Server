@@ -42,7 +42,7 @@ jobs:
           set -eu
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y --no-install-recommends curl ca-certificates unzip tar gzip
+          apt-get install -y --no-install-recommends curl ca-certificates unzip tar gzip gnupg
           update-ca-certificates || true
 
       - name: Run the hook's own Tier B block for ${{ matrix.arch }}

@@ -135,7 +135,32 @@ apt-get update
 apt-get install -y --no-install-recommends \
     docker-ce docker-compose-plugin docker-buildx-plugin \
     kubectl kubeadm kubelet cri-tools kubernetes-cni \
-    google-cloud-cli azure-cli powershell
+    google-cloud-cli azure-cli powershell \
+    awscli
+
+# WHY awscli COMES FROM DEBIAN and not from AWS.
+#
+# The image had gcloud and az and no `aws` at all, which for a cloud-operations
+# image is the most conspicuous gap there is. The obvious fix -- AWS's own v2
+# installer -- cannot be verified from here, and that was checked twice rather
+# than assumed: awscli-exe-linux-x86_64.zip and its .sig both answer 200 for
+# both architectures, but AWS's PGP public key 404s at every published URL, and
+# their documented method is to copy the key block out of an HTML docs page that
+# is not reachable from the build network. A signature with no obtainable key
+# verifies nothing, and this file does not install binaries it cannot verify.
+#
+# Debian bookworm ships awscli 2.9.19-1 in main, and that is AWS CLI **v2**, not
+# v1: the version scheme is v2's and it depends on python3-awscrt, which only v2
+# uses. Confirmed against the archive rather than remembered -- usr/bin/aws comes
+# from admin/awscli in Contents-all.gz, the package is Architecture: all so one
+# binary serves amd64 and arm64, and python3-awscrt 0.16.8+dfsg-1 is published
+# for both. It is signed by Debian's own archive key, so it needs no new
+# repository and no new trust root.
+#
+# The trade, stated plainly: 2.9.19 is older than AWS's current v2. It has sso
+# login and the v2 command surface, and sysible-refresh-firstboot runs
+# `apt full-upgrade`, so it tracks bookworm from first boot. An older verified
+# aws beats no aws, and it beats an unverifiable current one.
 
 # WHY kubeadm, kubelet, cri-tools AND kubernetes-cni, and not kubectl alone.
 #
