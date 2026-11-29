@@ -301,7 +301,8 @@ echo "sops ok ($sops_ver $ARCH, sha256 verified)"
 # needs cosign, which is the thing being installed.
 #
 # Fields: name | repo | pinned | asset(${V},${ARCH},${GNU}) | sums | member
-#   member: the path inside a tar/zip to extract, or "-" for a bare binary.
+#   member: UNUSED now -- kept so the rows stay readable. The program is
+#           found inside the archive by name instead; see the unpack below.
 # SINGLE-quoted on purpose. These ${...} are PLACEHOLDERS expanded per row
 # inside the loop, not now: in double quotes the shell expands them at
 # assignment time, when V is not set yet. Under the dry-run's `set -u` that
@@ -361,20 +362,37 @@ printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _name _repo _pin _asset 
         || { echo "ERROR: could not download ${_name} from ${_base}/${_a}" >&2; exit 1; }
     verify_sha256 "/tmp/${_name}.dl" "${_base}/${_s}" "${_a}"
 
+    # UNPACK EVERYTHING, THEN FIND THE PROGRAM BY NAME, rather than naming the
+    # path inside the archive. The layouts genuinely differ -- some tools put
+    # the binary at the root, some under a versioned directory, some beside a
+    # LICENSE and a completions tree -- and the first version of this named the
+    # member per tool and got stern wrong on the first try:
+    #
+    #     ERROR: stern not found in stern_1.35.0_linux_amd64.tar.gz
+    #
+    # Twelve more guesses like that is twelve more failed runs. The program is
+    # the thing named after the tool, so look for THAT and stop caring how the
+    # archive is arranged.
+    _x="/tmp/x-${_name}"
+    rm -rf "$_x"; mkdir -p "$_x"
     case "$_a" in
         *.tar.gz)
-            tar xz -C /tmp -f "/tmp/${_name}.dl" "$_m" \
-                || { echo "ERROR: ${_m} not found in ${_a}" >&2; exit 1; }
-            install -m0755 "/tmp/${_m}" "/usr/local/bin/${_name}" ;;
+            tar xz -C "$_x" -f "/tmp/${_name}.dl" \
+                || { echo "ERROR: could not unpack ${_a}" >&2; exit 1; } ;;
         *.zip)
             command -v unzip >/dev/null 2>&1 || apt-get install -y --no-install-recommends unzip
-            unzip -o -q -d /tmp "/tmp/${_name}.dl" "$_m" \
-                || { echo "ERROR: ${_m} not found in ${_a}" >&2; exit 1; }
-            install -m0755 "/tmp/${_m}" "/usr/local/bin/${_name}" ;;
+            unzip -o -q -d "$_x" "/tmp/${_name}.dl" \
+                || { echo "ERROR: could not unpack ${_a}" >&2; exit 1; } ;;
         *)
-            install -m0755 "/tmp/${_name}.dl" "/usr/local/bin/${_name}" ;;
+            # a bare binary: nothing to unpack
+            install -m0755 "/tmp/${_name}.dl" "$_x/${_name}" ;;
     esac
-    rm -f "/tmp/${_name}.dl"
+    _bin=$(find "$_x" -type f -name "${_name}" | head -1)
+    [ -n "$_bin" ] \
+        || { echo "ERROR: no file named ${_name} inside ${_a} -- contents:" >&2
+             find "$_x" -type f | head -20 >&2; exit 1; }
+    install -m0755 "$_bin" "/usr/local/bin/${_name}"
+    rm -rf "$_x" "/tmp/${_name}.dl"
     echo "   ${_name} ok (sha256 verified)"
 done || exit 1
 
@@ -391,10 +409,14 @@ for _kx in kubectx kubens; do
     $CURL "${_kx_base}/${_kxa}" -o "/tmp/${_kx}.tgz" \
         || { echo "ERROR: could not download ${_kx} from ${_kx_base}/${_kxa}" >&2; exit 1; }
     verify_sha256 "/tmp/${_kx}.tgz" "${_kx_base}/checksums.txt" "${_kxa}"
-    tar xz -C /tmp -f "/tmp/${_kx}.tgz" "$_kx" \
-        || { echo "ERROR: ${_kx} not found in its tarball" >&2; exit 1; }
-    install -m0755 "/tmp/${_kx}" "/usr/local/bin/${_kx}"
-    rm -f "/tmp/${_kx}.tgz" "/tmp/${_kx}"
+    rm -rf "/tmp/x-${_kx}"; mkdir -p "/tmp/x-${_kx}"
+    tar xz -C "/tmp/x-${_kx}" -f "/tmp/${_kx}.tgz" \
+        || { echo "ERROR: could not unpack ${_kxa}" >&2; exit 1; }
+    _kxbin=$(find "/tmp/x-${_kx}" -type f -name "${_kx}" | head -1)
+    [ -n "$_kxbin" ] \
+        || { echo "ERROR: no file named ${_kx} inside ${_kxa}" >&2; exit 1; }
+    install -m0755 "$_kxbin" "/usr/local/bin/${_kx}"
+    rm -rf "/tmp/${_kx}.tgz" "/tmp/x-${_kx}"
     echo "   ${_kx} ok (sha256 verified)"
 done
 
@@ -410,11 +432,18 @@ _uv_base="https://github.com/astral-sh/uv/releases/download/${_uv_tag}"
 $CURL "${_uv_base}/${_uv_asset}" -o /tmp/uv.tgz \
     || { echo "ERROR: could not download uv from ${_uv_base}/${_uv_asset}" >&2; exit 1; }
 verify_sha256 /tmp/uv.tgz "${_uv_base}/${_uv_asset}.sha256"
-tar xz -C /tmp -f /tmp/uv.tgz \
-    || { echo "ERROR: could not extract uv" >&2; exit 1; }
-install -m0755 "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu/uv"  /usr/local/bin/uv
-install -m0755 "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu/uvx" /usr/local/bin/uvx
-rm -rf /tmp/uv.tgz "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu"
+rm -rf /tmp/x-uv; mkdir -p /tmp/x-uv
+tar xz -C /tmp/x-uv -f /tmp/uv.tgz \
+    || { echo "ERROR: could not unpack ${_uv_asset}" >&2; exit 1; }
+# Found by name, not by the directory the tarball happens to use -- the same
+# reason the table above stopped naming members.
+for _ub in uv uvx; do
+    _ubin=$(find /tmp/x-uv -type f -name "$_ub" | head -1)
+    [ -n "$_ubin" ] \
+        || { echo "ERROR: no file named ${_ub} inside ${_uv_asset}" >&2; exit 1; }
+    install -m0755 "$_ubin" "/usr/local/bin/${_ub}"
+done
+rm -rf /tmp/uv.tgz /tmp/x-uv
 echo "   uv ok (sha256 verified)"
 
 # PowerShell — Microsoft's official .deb from the PowerShell GitHub releases,
