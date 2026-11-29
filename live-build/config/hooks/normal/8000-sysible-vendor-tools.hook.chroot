@@ -276,6 +276,20 @@ rm -f /tmp/sops
 echo "sops ok ($sops_ver $ARCH, sha256 verified)"
 
 # ---------------------------------------------------------------------------
+# VARIABLE NAMES ARE PREFIXED _tb_ FOR A REASON, not for style.
+#
+# verify_sha256 is a POSIX sh function, so it has no `local`: every name it
+# assigns -- _f _url _name _sums _want _got _mode -- lands in the CALLER's
+# shell. This loop originally used _name and _sums, and calling verify_sha256
+# silently overwrote both. The download went to /tmp/stern.dl and the unpack
+# then looked for /tmp/stern_1.35.0_linux_amd64.tar.gz.dl, because _name had
+# become the asset name:
+#
+#     tar: /tmp/stern_1.35.0_linux_amd64.tar.gz.dl: Cannot open
+#
+# The checksum had just passed, so the failure landed nowhere near its cause.
+# No amount of reading finds that; running it did, in twenty seconds.
+#
 # TIER B — the rest of the toolchain, table-driven.
 #
 # ONE ROW PER TOOL rather than fourteen copy-pasted blocks. The blocks would
@@ -332,35 +346,35 @@ case "$ARCH" in
 esac
 
 echo "== Tier B toolchain =="
-printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _name _repo _pin _asset _sums _member; do
-    [ -n "$_name" ] || continue
+printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _tb_name _tb_repo _tb_pin _tb_asset _tb_sums _tb_member; do
+    [ -n "$_tb_name" ] || continue
 
     # The API gives the real latest; the pin is what keeps a 403 from killing
     # the build, exactly as it does for helm, opentofu, sops and powershell.
     # api.github.com allows 60 unauthenticated requests an hour PER IP and
     # Actions runners share addresses, so a 403 here is routine.
-    _tag=$($CURL "https://api.github.com/repos/${_repo}/releases/latest" 2>/dev/null \
+    _tb_tag=$($CURL "https://api.github.com/repos/${_tb_repo}/releases/latest" 2>/dev/null \
            | grep -oE '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\(.*\)"$/\1/')
-    V=$(printf '%s' "${_tag:-}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
-    [ -n "$V" ] || V="$_pin"
+    V=$(printf '%s' "${_tb_tag:-}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+    [ -n "$V" ] || V="$_tb_pin"
 
     # kustomize tags its releases "kustomize/vX.Y.Z"; everything else here is
     # "vX.Y.Z" except uv, which has no v at all. Rebuild the tag from the
     # version rather than trusting whatever the API handed back.
-    case "$_name" in
-        kustomize) _tagpath="kustomize/v${V}" ;;
-        *)         _tagpath="v${V}" ;;
+    case "$_tb_name" in
+        kustomize) _tb_tagpath="kustomize/v${V}" ;;
+        *)         _tb_tagpath="v${V}" ;;
     esac
-    _base="https://github.com/${_repo}/releases/download/${_tagpath}"
+    _tb_base="https://github.com/${_tb_repo}/releases/download/${_tb_tagpath}"
 
-    _a=$(eval "printf '%s' \"$_asset\"")
-    _s=$(eval "printf '%s' \"$_sums\"")
-    _m=$(eval "printf '%s' \"$_member\"")
+    _tb_a=$(eval "printf '%s' \"$_tb_asset\"")
+    _tb_s=$(eval "printf '%s' \"$_tb_sums\"")
+    _tb_m=$(eval "printf '%s' \"$_tb_member\"")
 
-    echo "-- ${_name} ${V} (${_a})"
-    $CURL "${_base}/${_a}" -o "/tmp/${_name}.dl" \
-        || { echo "ERROR: could not download ${_name} from ${_base}/${_a}" >&2; exit 1; }
-    verify_sha256 "/tmp/${_name}.dl" "${_base}/${_s}" "${_a}"
+    echo "-- ${_tb_name} ${V} (${_tb_a})"
+    $CURL "${_tb_base}/${_tb_a}" -o "/tmp/${_tb_name}.dl" \
+        || { echo "ERROR: could not download ${_tb_name} from ${_tb_base}/${_tb_a}" >&2; exit 1; }
+    verify_sha256 "/tmp/${_tb_name}.dl" "${_tb_base}/${_tb_s}" "${_tb_a}"
 
     # UNPACK EVERYTHING, THEN FIND THE PROGRAM BY NAME, rather than naming the
     # path inside the archive. The layouts genuinely differ -- some tools put
@@ -373,27 +387,27 @@ printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _name _repo _pin _asset 
     # Twelve more guesses like that is twelve more failed runs. The program is
     # the thing named after the tool, so look for THAT and stop caring how the
     # archive is arranged.
-    _x="/tmp/x-${_name}"
-    rm -rf "$_x"; mkdir -p "$_x"
-    case "$_a" in
+    _tb_x="/tmp/x-${_tb_name}"
+    rm -rf "$_tb_x"; mkdir -p "$_tb_x"
+    case "$_tb_a" in
         *.tar.gz)
-            tar xz -C "$_x" -f "/tmp/${_name}.dl" \
-                || { echo "ERROR: could not unpack ${_a}" >&2; exit 1; } ;;
+            tar xz -C "$_tb_x" -f "/tmp/${_tb_name}.dl" \
+                || { echo "ERROR: could not unpack ${_tb_a}" >&2; exit 1; } ;;
         *.zip)
             command -v unzip >/dev/null 2>&1 || apt-get install -y --no-install-recommends unzip
-            unzip -o -q -d "$_x" "/tmp/${_name}.dl" \
-                || { echo "ERROR: could not unpack ${_a}" >&2; exit 1; } ;;
+            unzip -o -q -d "$_tb_x" "/tmp/${_tb_name}.dl" \
+                || { echo "ERROR: could not unpack ${_tb_a}" >&2; exit 1; } ;;
         *)
             # a bare binary: nothing to unpack
-            install -m0755 "/tmp/${_name}.dl" "$_x/${_name}" ;;
+            install -m0755 "/tmp/${_tb_name}.dl" "$_tb_x/${_tb_name}" ;;
     esac
-    _bin=$(find "$_x" -type f -name "${_name}" | head -1)
-    [ -n "$_bin" ] \
-        || { echo "ERROR: no file named ${_name} inside ${_a} -- contents:" >&2
-             find "$_x" -type f | head -20 >&2; exit 1; }
-    install -m0755 "$_bin" "/usr/local/bin/${_name}"
-    rm -rf "$_x" "/tmp/${_name}.dl"
-    echo "   ${_name} ok (sha256 verified)"
+    _tb_bin=$(find "$_tb_x" -type f -name "${_tb_name}" | head -1)
+    [ -n "$_tb_bin" ] \
+        || { echo "ERROR: no file named ${_tb_name} inside ${_tb_a} -- contents:" >&2
+             find "$_tb_x" -type f | head -20 >&2; exit 1; }
+    install -m0755 "$_tb_bin" "/usr/local/bin/${_tb_name}"
+    rm -rf "$_tb_x" "/tmp/${_tb_name}.dl"
+    echo "   ${_tb_name} ok (sha256 verified)"
 done || exit 1
 
 # kubens ships in the same release as kubectx, as its own asset, so it is one
