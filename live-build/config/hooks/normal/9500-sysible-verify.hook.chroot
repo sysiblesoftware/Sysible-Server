@@ -287,6 +287,51 @@ PSRC=/opt/sysible-src
 [ ! -e "$PSRC" ] || fail "$PSRC exists — a source checkout is being baked into the image again, which is how a live GitHub token shipped in v1.0.10"
 echo "sysible-verify: OK — dependencies present, no platform payload (install-sysible fetches it)."
 
+# EVERY FIRST-BOOT UNIT IS ACTUALLY ENABLED, and its worker is executable.
+#
+# 9600-sysible-firstboot.hook.chroot enables these with
+#   systemctl enable <unit> 2>/dev/null || true
+# which is right -- a build must not die because systemd was unhappy in a
+# chroot -- and it means a unit that failed to enable does so SILENTLY. Nothing
+# checked afterwards. The whole first-boot story (unique SSH host keys, the
+# system update, the platform install, the optional tools) rests on these four
+# symlinks existing, and all four failing would look exactly like a clean build.
+#
+# WHAT IS CHECKED HERE AND WHAT IS CHECKED IN 9600. Hooks run in LEXICAL order,
+# so this file runs BEFORE 9600-sysible-firstboot has enabled anything. Asserting
+# "the unit is enabled" here would therefore fail every build -- which is exactly
+# what happened to Sysible Workstation's ISO run #33, and why that edition's
+# host-key checks live in its 9600 hook and not here. So: this file checks the
+# facts that are already true at 9500 (the unit file and its worker shipped in
+# includes.chroot, and the ordering inside the unit), and 9600 checks the effect
+# of its own enables.
+echo "== sysible-verify: first-boot units =="
+for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
+          sysible-apps-firstboot sysible-tools-firstboot; do
+    [ -f "/usr/lib/systemd/system/$_u.service" ] \
+        || fail "$_u.service is not in the image"
+done
+for _s in regenerate-ssh-host-keys refresh-system install-selected-apps \
+          install-selected-tools; do
+    [ -x "/usr/lib/sysible/$_s" ] \
+        || fail "/usr/lib/sysible/$_s is missing or not executable — its unit would fail on the first boot"
+done
+# The update job must be ordered BEFORE the platform install, or a full-upgrade
+# restarts docker underneath a running SLOP and two apt jobs race for the lock.
+grep -q '^Before=sysible-apps-firstboot.service' \
+    /usr/lib/systemd/system/sysible-refresh-firstboot.service \
+    || fail "sysible-refresh-firstboot no longer runs before the platform install — the upgrade would restart docker under running containers and contend for the dpkg lock"
+# The live session must NOT upgrade: it would download the lot into a tmpfs
+# overlay that is discarded at shutdown. auto/config puts boot=live on the live
+# command line and on nothing else, which is what this condition keys on.
+grep -q '^ConditionKernelCommandLine=!boot=live$' \
+    /usr/lib/systemd/system/sysible-refresh-firstboot.service \
+    || fail "the update unit no longer excludes the live session — booting the ISO would spend its first impression upgrading packages into RAM"
+# ...and the on-demand way back in, for a machine that declined updates.
+[ -x /usr/local/bin/sysible-refresh ] \
+    || fail "/usr/local/bin/sysible-refresh is missing — an operator who declined updates during the install would have no supported way to run one"
+echo "sysible-verify: OK — all four first-boot unit files and workers shipped, update ordered before the platform (9600 checks they are enabled)."
+
 echo "sysible-verify: OK — kubectl, helm, k9s, tofu, compose and the SLOP prerequisites are all present."
 
 echo "sysible-verify: OK — headless image verified."

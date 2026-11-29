@@ -48,3 +48,24 @@ Description: Sysible software to set up on first boot
  source is cloned from GitHub and the containers are built from Docker Hub, so
  it needs both and it is not quick. Nothing listens on the network until it
  completes.
+
+Template: sysible/updates
+Type: boolean
+Default: true
+Description: Download and install updates on first boot?
+ The image was built at a point in time, so some of what is on it is already
+ behind. Answer yes and this machine runs an apt update and a full upgrade the
+ first time it boots with a working network -- BEFORE you are given a login
+ prompt -- so you are not handed a fresh machine and then told to update it
+ yourself.
+ .
+ That covers the whole toolchain (Docker, Kubernetes, the cloud CLIs, the
+ language runtimes) and every security update published since the image was
+ made, plus Sysible's own packages from repo.sysible.com.
+ .
+ It needs a network and it is not quick on a slow one. The login prompt waits
+ for it, for up to twenty minutes; past that the machine gives you the prompt
+ anyway and tries again on the next boot.
+ .
+ Answer no to boot straight to a prompt with exactly what the image shipped.
+ You can run it yourself at any time afterwards with:  sudo sysible-refresh

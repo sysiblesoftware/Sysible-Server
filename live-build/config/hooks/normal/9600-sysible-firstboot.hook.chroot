@@ -23,6 +23,20 @@ chmod 0755 /usr/lib/sysible/install-selected-tools 2>/dev/null || true
 systemctl enable sysible-tools-firstboot.service 2>/dev/null || true
 echo "sysible-firstboot: enabled first-boot install of installer-selected tools"
 
+# --- bring the system up to date on first boot ------------------------------
+# "There should be a way for the user to install and update all the tools during
+# installation and not have to do an apt update apt upgrade later." The
+# installer asks (question sysible/updates) and records the answer at
+# /etc/sysible/updates.wanted; this oneshot runs apt update + full-upgrade on
+# the first networked boot.
+#
+# Ordered BEFORE the apps unit (see the unit file), so the platform installs
+# onto an up-to-date system, docker is upgraded before any container exists,
+# and only one apt/dpkg job ever holds the lock.
+chmod 0755 /usr/lib/sysible/refresh-system 2>/dev/null || true
+systemctl enable sysible-refresh-firstboot.service 2>/dev/null || true
+echo "sysible-firstboot: enabled first-boot system update"
+
 # --- install the operator-selected Sysible apps on first boot --------------
 # Same shape as the tools above. The installer asks which apps to set up
 # (question sysible/apps) and records it at /etc/sysible/apps.wanted; this
@@ -33,3 +47,20 @@ chmod 0755 /usr/lib/sysible/install-selected-apps 2>/dev/null || true
 systemctl enable sysible-apps-firstboot.service 2>/dev/null || true
 
 echo "sysible-firstboot: enabled first-boot install of installer-selected apps"
+
+# --- verify the EFFECT of this hook's own enables ---------------------------
+# Every `systemctl enable` above ends in `2>/dev/null || true`, which is right
+# (a build must not die because systemd is unhappy in a chroot) and means a
+# failure is SILENT. The whole first-boot story rests on these four symlinks,
+# and all four failing would look exactly like a clean build.
+#
+# This belongs HERE and not in 9500-sysible-verify: hooks run in lexical order,
+# so 9500 runs before this file and nothing is enabled yet when it does.
+# Checking that mistake cost Sysible Workstation its ISO run #33.
+_fbfail() { echo "SYSIBLE-FIRSTBOOT FATAL: $1" >&2; exit 1; }
+for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
+          sysible-apps-firstboot sysible-tools-firstboot; do
+    [ -L "/etc/systemd/system/multi-user.target.wants/$_u.service" ] \
+        || _fbfail "$_u.service is not enabled — nothing created its multi-user.target.wants symlink, so it will never run on a first boot and the failure would be invisible"
+done
+echo "sysible-firstboot: verified — all four first-boot units are enabled"

@@ -1,0 +1,46 @@
+#!/bin/sh
+# sysible-refresh — update every package on this machine, now.
+#
+# The same job the first boot does (see /usr/lib/sysible/refresh-system), run on
+# demand. It exists because the first-boot run is deliberately one-shot and
+# deliberately conditional: it only happens when the operator asked for updates
+# during the install, so there has to be a way to ask for it afterwards.
+#
+# NOT to be confused with `sysiblectl update`, which is a different job: that
+# one updates the Sysible PLATFORM (pulls the source and recreates containers).
+# This one updates the OPERATING SYSTEM and the toolchain -- apt's packages,
+# including the sysible-* packages from repo.sysible.com.
+#
+# Output goes to /var/log/sysible-refresh-firstboot.log, and is echoed here.
+set -eu
+
+LOG=/var/log/sysible-refresh-firstboot.log
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "sysible-refresh needs root to install packages — re-running under sudo…" >&2
+    exec sudo -- "$0" "$@"
+fi
+
+[ -x /usr/lib/sysible/refresh-system ] || {
+    echo "ERROR: /usr/lib/sysible/refresh-system is missing — this image is incomplete." >&2
+    exit 1
+}
+
+echo "== updating every package on this machine =="
+echo "   (full log: $LOG)"
+# FORCE, because the request file is consumed by the first-boot run and absent
+# on a machine whose operator declined updates during the install. Asking for
+# it here IS the request.
+SYSIBLE_REFRESH_FORCE=1 /usr/lib/sysible/refresh-system || true
+
+# refresh-system writes to the log, not to this terminal, so show what it did.
+if [ -f "$LOG" ]; then
+    echo
+    sed -n '/=== sysible system refresh/,$p' "$LOG" | tail -n 60
+fi
+
+if [ -f /var/run/reboot-required ]; then
+    echo
+    echo "A REBOOT IS NEEDED: a new kernel is installed and this machine is still"
+    echo "running the old one.  sudo reboot"
+fi

@@ -176,4 +176,44 @@ case "${APPS:-}" in
   ''|none) : > /tmp/sysible-apps.wanted 2>/dev/null || true ;;
   *)       printf '%s' "$APPS" > /tmp/sysible-apps.wanted 2>/dev/null || true ;;
 esac
+
+# --- and whether to update everything on the first boot ---------------------
+# Asked for as "There should be a way for the user to install and update all
+# the tools during installation and not have to do an apt update apt upgrade
+# later. Windows and ubuntu do this."
+#
+# It cannot be done HERE, during the install: the only apt source d-i has is
+# the ISO's own pool, which holds exactly the packages being installed, so
+# there is nothing to upgrade from. preseed.cfg points the INSTALLED system at
+# deb.debian.org plus security and updates; this question records whether to
+# use them on the first networked boot, before the login prompt.
+#
+# Same shape and the same guards as the two questions above -- a boolean this
+# time, so $RET is "true" or "false".
+db_fset sysible/updates seen false 2>/dev/null || true
+db_input critical sysible/updates 2>>"$ASKLOG"; _rc=$?
+_updates_shown=yes
+if [ "$_rc" != 0 ]; then
+  _updates_shown=no
+  _log "updates: db_input returned $_rc (30 = skipped, NOT shown)"
+fi
+db_go 2>>"$ASKLOG" || _log "updates: db_go returned non-zero"
+
+RET=
+db_get sysible/updates 2>/dev/null || RET=
+_log "updates: answer=[${RET:-}]"
+# NOTHING IS RECORDED UNLESS IT WAS ASKED, the same rule the tools and apps
+# questions follow. The template default is `true`, and db_get hands that back
+# for a question debconf skipped -- so treating the default as consent would
+# make every mostly-preseeded or low-priority install silently upgrade every
+# package on the machine and hold its login prompt while doing it. That is not
+# something to do because a question did not appear.
+if [ "$_updates_shown" = yes ] && [ "${RET:-}" = true ]; then
+  printf 'yes\n' > /tmp/sysible-updates.wanted 2>/dev/null || true
+  _log "updates: recorded yes"
+else
+  : > /tmp/sysible-updates.wanted 2>/dev/null || true
+  _log "updates: recorded nothing (shown=$_updates_shown answer=[${RET:-}])"
+fi
+
 exit 0

@@ -1,0 +1,215 @@
+#!/bin/sh
+# Sysible — bring the machine up to date on its FIRST boot, before the operator
+# is handed a login prompt.
+#
+# "There should be a way for the user to install and update all the tools during
+#  installation and not have to do an apt update apt upgrade later. Windows and
+#  ubuntu do this."
+#
+# WHY THIS IS FIRST BOOT AND NOT DURING THE INSTALL, which is what was asked
+# for. The Debian installer has nothing to upgrade FROM. preseed.cfg configures
+# apt-setup so the INSTALLED system gets deb.debian.org plus the security and
+# updates suites, but during d-i itself the only apt source is the ISO's own
+# pool -- and that pool contains exactly the packages that were just installed,
+# so `apt-get upgrade` in late_command would be a no-op at best and a way to
+# break a bootloader step at worst. The first networked boot is the first moment
+# there is anything to upgrade from, and it is still before anyone can log in,
+# which is what the request was really about: do not hand someone a machine that
+# is already behind and make them run apt themselves.
+#
+# ORDERED BEFORE THE PLATFORM, deliberately. sysible-refresh-firstboot.service
+# runs Before=sysible-apps-firstboot.service, so:
+#   * the platform is installed onto an up-to-date system rather than an old one;
+#   * docker and containerd are upgraded BEFORE any container exists, instead of
+#     the engine being restarted underneath a running SLOP;
+#   * only one apt/dpkg job is ever running, so the lock is never contended --
+#     the same reason sysible-tools-firstboot runs After= the apps unit.
+#
+# IT CAN GIVE UP, BUT NOT QUIETLY. A machine whose first boot had no network
+# must still update when it gets one, so a failure keeps the request and retries
+# on the next boot up to ATTEMPTS times. After that it stops asking and leaves a
+# note, because retrying forever on every boot is its own bug.
+#
+# Re-runnable by hand at any time:  sudo sysible-refresh
+set -e
+# OVERRIDABLE ROOTS, the same way sysible-hint takes SYSIBLE_STATE_DIR and
+# SYSIBLE_ETC_DIR. Two reasons, and the second is the one that matters:
+#   * a host that keeps state somewhere else can say so;
+#   * this script can be RUN in a test against a throwaway directory tree
+#     instead of being read. Every bug this file has had so far would have
+#     passed a test that only grepped it -- the reboot notice fired on any
+#     machine with a second kernel on disk, which reads perfectly.
+ETC="${SYSIBLE_ETC_DIR:-/etc/sysible}"
+STATE="${SYSIBLE_STATE_DIR:-/var/lib/sysible}"
+LOGDIR="${SYSIBLE_LOG_DIR:-/var/log}"
+RUNDIR="${SYSIBLE_RUN_DIR:-/var/run}"
+BOOTDIR="${SYSIBLE_BOOT_DIR:-/boot}"
+
+WANT="$ETC/updates.wanted"
+TRIES="$STATE/refresh-firstboot.tries"
+LOG="$LOGDIR/sysible-refresh-firstboot.log"
+ATTEMPTS=${SYSIBLE_REFRESH_ATTEMPTS:-3}
+
+# THE REQUEST FILE IS THE AUTHORITY, and its absence means "do not".
+#
+# The installer writes it only when the question was actually SHOWN and
+# answered yes -- the same rule sysible-ask-tools already applies to the tools
+# and apps questions ("NOT asked, so nothing is recorded -- the default is not
+# an answer"). Upgrading every package on a machine is not something to do
+# because a file happened to be missing, so an image whose installer never
+# asked does nothing here and the operator runs `sysible-refresh` if they want
+# it. SYSIBLE_REFRESH_FORCE=1 is how `sysible-refresh` asks for it on demand.
+if [ "${SYSIBLE_REFRESH_FORCE:-0}" != 1 ]; then
+    [ -s "$WANT" ] || exit 0
+fi
+
+mkdir -p "$(dirname "$TRIES")" 2>/dev/null || true
+exec >>"$LOG" 2>&1
+echo "=== sysible system refresh: $(date -u 2>/dev/null) ==="
+
+n=$(cat "$TRIES" 2>/dev/null || echo 0)
+case "$n" in ''|*[!0-9]*) n=0 ;; esac
+n=$((n + 1))
+echo "$n" > "$TRIES" 2>/dev/null || true
+echo "attempt $n of $ATTEMPTS"
+
+export DEBIAN_FRONTEND=noninteractive
+
+# RECOVER A HALF-FINISHED dpkg FIRST. systemd bounds this unit, so a previous
+# attempt can have been killed mid-transaction; apt then refuses everything
+# with "dpkg was interrupted" and the next attempt fails for a reason that has
+# nothing to do with the network. Cheap and a no-op when the state is clean.
+dpkg --configure -a >/dev/null 2>&1 || echo "note: dpkg --configure -a reported a problem"
+
+# Is there a route out at all? An offline first boot must not spend its whole
+# timeout on apt retries -- it must fail fast and leave the request in place so
+# the next boot tries again. deb.debian.org is the host the upgrade needs, so it
+# is the host to test, rather than something that merely correlates with it.
+_reachable() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --connect-timeout 10 --max-time 20 -o /dev/null \
+             https://deb.debian.org/debian/dists/bookworm/Release 2>/dev/null && return 0
+        return 1
+    fi
+    # No curl (it is a hard dependency, so this is belt and braces).
+    getent hosts deb.debian.org >/dev/null 2>&1
+}
+
+if ! _reachable; then
+    echo "deb.debian.org is not reachable — leaving the request in place for the next boot"
+    if [ "$n" -ge "$ATTEMPTS" ]; then
+        echo "giving up after $n attempts — leaving a note for login"
+        rm -f "$WANT"
+        mkdir -p "$ETC" 2>/dev/null || true
+        printf 'no network on the first %s boots\n' "$n" \
+            > "$ETC/updates-failed" 2>/dev/null || true
+    fi
+    echo "=== done (skipped) ==="
+    exit 0
+fi
+
+# WHICH KERNEL IS RUNNING, recorded BEFORE the upgrade. A new kernel does not
+# take effect until a reboot, and nothing on this image otherwise says so:
+# needrestart and update-notifier-common are not installed, so without this an
+# operator runs on the old kernel indefinitely believing they are current.
+_kbefore=$(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null || echo "")
+# ...and WHICH kernels are on disk, for the same reason. Comparing the after
+# list against this one is the only way to tell "the upgrade installed a new
+# kernel" from "this machine has simply always had an old one lying beside the
+# running one", which is true of most Debian installs and would otherwise make
+# the reboot notice fire on every single run.
+_kimages_before=$(ls -1 "$BOOTDIR"/vmlinuz-* 2>/dev/null | sort | tr '\n' ' ')
+
+echo "-- apt-get update --"
+if ! apt-get update; then
+    echo "apt-get update FAILED — leaving the request in place for the next boot"
+    if [ "$n" -ge "$ATTEMPTS" ]; then
+        echo "giving up after $n attempts — leaving a note for login"
+        rm -f "$WANT"
+        mkdir -p "$ETC" 2>/dev/null || true
+        printf 'apt-get update kept failing\n' > "$ETC/updates-failed" 2>/dev/null || true
+    fi
+    echo "=== done (failed) ==="
+    exit 0
+fi
+
+# full-upgrade, not upgrade: a plain `upgrade` will not install a package that
+# has to be brought in to satisfy a changed dependency, which is exactly how a
+# transitional or renamed package gets left behind. The force-conf* options keep
+# the operator's own /etc edits and take the package default only where there is
+# no local edit -- without them a changed conffile on an unattended boot stops
+# and waits for an answer nobody is there to give.
+echo "-- apt-get full-upgrade --"
+if apt-get -y \
+        -o Dpkg::Options::=--force-confold \
+        -o Dpkg::Options::=--force-confdef \
+        full-upgrade; then
+    echo "full-upgrade: OK"
+else
+    echo "full-upgrade: FAILED — leaving the request in place for the next boot"
+    if [ "$n" -ge "$ATTEMPTS" ]; then
+        echo "giving up after $n attempts — leaving a note for login"
+        rm -f "$WANT"
+        mkdir -p "$ETC" 2>/dev/null || true
+        printf 'apt-get full-upgrade kept failing\n' > "$ETC/updates-failed" 2>/dev/null || true
+    fi
+    echo "=== done (failed) ==="
+    exit 0
+fi
+
+# WHAT THIS DOES NOT UPDATE, said out loud rather than left to be discovered.
+#
+# helm, tofu, k9s, eza and sops are not apt packages on this image: the ISO's
+# vendor hook installs them from their upstreams as binaries in /usr/local/bin,
+# because their apt repos misbehave in a fresh chroot. apt cannot upgrade a file
+# it does not own, so a full-upgrade leaves all five exactly as the image shipped
+# them, however current everything else now is.
+#
+# They are NOT re-downloaded here on purpose. Doing it would mean a second copy
+# of the vendor hook's verify-and-fail-closed logic, and that logic is the part
+# that has already been got wrong twice -- k9s shipped an UNVERIFIED binary
+# whenever its checksum file could not be fetched, under a comment claiming it
+# would not. A second copy is how that comes back. The fix is one shared
+# installer used by both the build and this script, which is a change to the
+# build path and belongs on its own.
+#
+# So: say which tools are frozen, and name the thing that does update them.
+for _vt in helm tofu k9s eza sops; do
+    if [ -x "/usr/local/bin/$_vt" ]; then
+        echo "note: $_vt is a vendor binary in /usr/local/bin — apt does not manage it, so it is still the version the image shipped"
+    fi
+done
+echo "note: to refresh those, re-run the vendor install or install a newer ISO"
+
+# NOT autoremove. Several tools on this image are installed outside apt (helm,
+# tofu, k9s, eza, sops are vendor binaries in /usr/local/bin) and the platform's
+# own packages arrive from repo.sysible.com; an unattended autoremove on a first
+# boot is a way to delete something nothing asked it to touch. An operator can
+# run it themselves once they can see what it proposes.
+
+# Did the kernel change under us?
+_kafter=$(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null || echo "")
+if [ -z "$_kafter" ] && [ -n "$_kbefore" ]; then
+    # The package for the RUNNING kernel is gone, which means a different one
+    # was installed over it.
+    echo "the running kernel ($(uname -r)) was replaced — a reboot is needed to use it"
+    mkdir -p "$RUNDIR" 2>/dev/null || true
+    touch "$RUNDIR/reboot-required" 2>/dev/null || true
+    printf 'kernel\n' >> "$RUNDIR/reboot-required.pkgs" 2>/dev/null || true
+else
+    _kimages_after=$(ls -1 "$BOOTDIR"/vmlinuz-* 2>/dev/null | sort | tr '\n' ' ')
+    if [ "$_kimages_after" != "$_kimages_before" ]; then
+        echo "a kernel was installed or removed — a reboot will switch to it"
+        echo "  before: $_kimages_before"
+        echo "  after:  $_kimages_after"
+        mkdir -p "$RUNDIR" 2>/dev/null || true
+    touch "$RUNDIR/reboot-required" 2>/dev/null || true
+        printf 'kernel\n' >> "$RUNDIR/reboot-required.pkgs" 2>/dev/null || true
+    fi
+fi
+
+# Consume the request: this machine is current, and the job is done.
+rm -f "$WANT" "$ETC/updates-failed"
+rm -f "$TRIES"
+echo "=== done ==="
+exit 0

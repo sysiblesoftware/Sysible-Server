@@ -1,0 +1,64 @@
+[Unit]
+Description=Bring the system up to date on first boot, before the login prompt
+Documentation=https://sysible.com
+# Only when the installer recorded that the operator asked for it.
+# refresh-system removes the file once it succeeds (or once it has given up),
+# so this is a one-shot on the first networked boot and is skipped thereafter.
+ConditionPathExists=/etc/sysible/updates.wanted
+# AND NOT IN THE LIVE SESSION. The same squashfs boots the ISO's live session
+# and becomes the installed system, so a unit enabled for one is enabled for
+# the other. Upgrading every package in a live session writes the lot to a
+# tmpfs overlay that is discarded at shutdown: it would spend the ISO's entire
+# first impression downloading packages into RAM, and on a small-memory machine
+# fill it. auto/config passes --bootappend-live "boot=live ...", so boot=live is
+# on the live session's kernel command line and on nothing else -- which makes
+# this checkable rather than a guess about where live-boot mounts its medium.
+ConditionKernelCommandLine=!boot=live
+
+# Wanted, NOT required. A machine whose first boot has no route out must still
+# reach the rest of the boot: refresh-system tests deb.debian.org itself, fails
+# fast, and leaves the request in place so the next boot tries again. Requiring
+# network-online.target would instead fail this unit's dependency and, because
+# the platform install is ordered after it, could take the platform with it.
+Wants=network-online.target
+After=network-online.target
+
+# BEFORE THE PLATFORM, which is the whole point of the ordering.
+#
+#   * The platform gets installed onto an up-to-date system instead of an old
+#     one, which is what "not having to apt upgrade later" actually means.
+#   * docker and containerd are upgraded BEFORE any container exists. Run the
+#     other way round and a full-upgrade restarts the engine underneath a
+#     running SLOP, on the machine's very first boot.
+#   * Exactly one apt/dpkg job runs at a time, so the lock is never contended --
+#     the same reason sysible-tools-firstboot is ordered After= the apps unit.
+#
+# sysible-apps-firstboot is itself Before=systemd-user-sessions.service, so
+# this gates the login prompt too. That is deliberate and it is what was asked
+# for ("Windows and ubuntu do this"): the machine finishes updating before
+# anyone can type, rather than changing underneath someone already using it.
+Before=sysible-apps-firstboot.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# BOUNDED, because this gates logins. An unbounded upgrade on a bad network
+# would lock the operator out of their own machine with no way back -- the same
+# reasoning that bounded sysible-apps-firstboot.
+#
+# On timeout systemd kills this, the unit fails, and the ordering simply
+# proceeds: the platform installs, the login prompt appears, and the request
+# file is still there so the NEXT boot retries. refresh-system runs
+# `dpkg --configure -a` before anything else for exactly that case, since a
+# killed apt leaves dpkg half-configured and every later run would otherwise
+# fail with "dpkg was interrupted" for a reason unrelated to the network.
+TimeoutStartSec=1200
+# A machine that sits for ten minutes with no explanation looks hung, so say
+# what is happening on the console as well as in the journal -- the same reason
+# the apps unit does.
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/usr/lib/sysible/refresh-system
+
+[Install]
+WantedBy=multi-user.target
