@@ -266,13 +266,26 @@ jobs:
           echo
           echo "=== (4) what VSCodium's own install docs point at ==="
           # Confirms paulcarroty's repo is the one upstream documents, so the key
-          # URL is not just something we inherited. (Upstream documents the URL,
+          # URL is not just something we inherited. (Upstream documents the repo,
           # not a fingerprint -- which is exactly why (2) and (3) are needed.)
-          curl -fsSL --max-time 60 \
-            https://raw.githubusercontent.com/VSCodium/vscodium/master/docs/index.md \
-            2>/dev/null | grep -nE 'pub\.gpg|keyrings|download\.vscodium|gitlab' \
-            | sed 's/^/    /' | head -20 \
-            || echo "    could not read upstream docs/index.md"
+          #
+          # Say WHICH outcome happened. A silent blank here reads the same as "no
+          # match" and the same as a 404, and this job's whole product is what it
+          # prints, so each case gets its own line.
+          for d in README.md docs/index.md; do
+            u="https://raw.githubusercontent.com/VSCodium/vscodium/master/$d"
+            if curl -fsSL --max-time 60 "$u" -o /tmp/vsdoc 2>/dev/null; then
+              hits=$(grep -nE 'pub\.gpg|keyrings|download\.vscodium|gitlab' /tmp/vsdoc || true)
+              if [ -n "$hits" ]; then
+                echo "    -- $d --"
+                printf '%s\n' "$hits" | sed 's/^/       /' | head -12
+              else
+                echo "    -- $d -- fetched, no key/repo reference in it"
+              fi
+            else
+              echo "    -- $d -- could not fetch"
+            fi
+          done
 
           echo
           echo "PIN IT ONLY IF: (1) printed exactly one primary fingerprint, a"
