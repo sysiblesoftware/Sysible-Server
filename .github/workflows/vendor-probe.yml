@@ -49,7 +49,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-              curl ca-certificates gnupg jq unzip
+              curl ca-certificates gnupg gpgv jq unzip
           update-ca-certificates || true
 
       - name: GitHub-release assets
@@ -153,6 +153,132 @@ jobs:
             echo "   could not fetch the key from the user guide — try the signing"
             echo "   key documented for your region/version before pinning anything"
           fi
+
+      - name: VSCodium — the apt signing key, and the fingerprint to PIN
+        run: |
+          set -u
+          # WHY THIS STEP EXISTS.
+          #
+          # The Workstation hook used to fetch VSCodium's apt key straight from
+          # gitlab.com and dearmor it into /usr/share/keyrings with no fingerprint
+          # check, so whatever that URL served at build time became a trusted apt
+          # source for every image. Moving it into the pinned provisioner needs a
+          # fingerprint, and the fingerprint has to come from somewhere it was
+          # actually READ -- not from memory, and not from the one URL being
+          # pinned, because a key cannot corroborate itself.
+          #
+          # So this prints several INDEPENDENT readings and leaves the comparing
+          # to a human:
+          #   (1) what the gitlab URL serves          -- the candidate to pin
+          #   (2) what public keyservers publish      -- out-of-band, the same
+          #       corroboration used for hashicorp and google-cloud
+          #   (3) whether that key verifies the InRelease of
+          #       download.vscodium.com/debs           -- proof it is the key
+          #       signing the packages apt would install, served by a DIFFERENT
+          #       host from (1)
+          #   (4) what VSCodium's own install docs point at -- confirms this repo
+          #       is the one upstream tells people to use
+          #
+          # Pin only if (1) matches a keyserver in (2) AND (3) verifies: an
+          # attacker would then need gitlab.com, a public keyserver and
+          # VSCodium's own CDN at the same time.
+          KEYURL=https://gitlab.com/paulcarroty/vscodium-deb-rpm-repo/raw/master/pub.gpg
+          REPO=https://download.vscodium.com/debs
+
+          echo "=== (1) the key as served by the URL the hook fetches ==="
+          echo "    $KEYURL"
+          if curl -fsSL --connect-timeout 20 --max-time 120 "$KEYURL" -o /tmp/vscodium.key; then
+            if head -c 40 /tmp/vscodium.key | grep -q 'BEGIN PGP'; then
+              echo "    (ASCII-armored -- the provisioner will dearmor it)"
+              gpg --dearmor < /tmp/vscodium.key > /tmp/vscodium.gpg
+            else
+              echo "    (already a binary keyring)"
+              cp /tmp/vscodium.key /tmp/vscodium.gpg
+            fi
+            echo "    sha256: $(sha256sum /tmp/vscodium.key | awk '{print $1}')"
+            # PRIMARY-key fingerprints only -- the fpr line that follows each pub
+            # record. This is the exact extraction fetch-third-party-keyrings.sh
+            # pins against: subkeys emit fpr lines too, and pinning a subkey would
+            # break the build on every legitimate subkey rotation.
+            gpg --show-keys --with-colons /tmp/vscodium.key 2>/dev/null \
+              | awk -F: '/^pub:/{p=1;next} /^fpr:/&&p{print "    PRIMARY FPR: " $10; p=0}'
+            echo "    --- full listing (the UIDs are what you look up elsewhere) ---"
+            gpg --show-keys /tmp/vscodium.key 2>/dev/null | sed 's/^/    /'
+          else
+            echo "    COULD NOT FETCH -- nothing below can corroborate anything"
+          fi
+
+          FPRS=$(gpg --show-keys --with-colons /tmp/vscodium.key 2>/dev/null \
+                 | awk -F: '/^pub:/{p=1;next} /^fpr:/&&p{print $10;p=0}')
+          MAILS=$(gpg --show-keys --with-colons /tmp/vscodium.key 2>/dev/null \
+                  | awk -F: '/^uid:/{print $10}' | grep -oE '[^<]+@[^>]+' | sort -u)
+          echo
+          echo "    observed primary fingerprint(s): ${FPRS:-NONE}"
+          echo "    observed uid address(es):        ${MAILS:-NONE}"
+
+          echo
+          echo "=== (2) public keyservers, by fingerprint and by uid address ==="
+          # Absence here is NOT proof of tampering -- HashiCorp's confirmed 2026
+          # rotation was absent from keyserver.ubuntu.com too -- but presence
+          # under a MATCHING UID is real corroboration from another operator.
+          for ks in "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=" \
+                    "https://keys.openpgp.org/vks/v1/by-fingerprint/"; do
+            for f in $FPRS; do
+              case "$ks" in
+                *openpgp.org*) url="${ks}${f}" ;;
+                *)             url="${ks}0x${f}" ;;
+              esac
+              echo "    -- $url"
+              if curl -fsSL --max-time 60 "$url" -o /tmp/ks.key 2>/dev/null; then
+                gpg --show-keys --with-colons /tmp/ks.key 2>/dev/null \
+                  | awk -F: '/^pub:/{p=1;next} /^fpr:/&&p{print "       FPR: " $10;p=0}'
+                gpg --show-keys /tmp/ks.key 2>/dev/null | sed 's/^/       /'
+              else
+                echo "       not published / not retrievable there"
+              fi
+            done
+          done
+          for m in $MAILS; do
+            echo "    -- keyserver.ubuntu.com, every key for <$m> --"
+            curl -fsSL --max-time 60 \
+              "https://keyserver.ubuntu.com/pks/lookup?op=index&options=mr&search=$m" \
+              2>/dev/null | sed 's/^/       /' | head -30 \
+              || echo "       no index for that address"
+          done
+
+          echo
+          echo "=== (3) does that key actually sign $REPO ? ==="
+          # The functional check, and the strongest one: ask gpgv to verify the
+          # repo's own InRelease against a keyring built from (1). InRelease comes
+          # from VSCodium's CDN, not from gitlab, so whoever controls the key URL
+          # alone cannot make this pass.
+          if curl -fsSL --max-time 60 "$REPO/dists/vscodium/InRelease" -o /tmp/InRelease; then
+            if gpgv --keyring /tmp/vscodium.gpg /tmp/InRelease >/tmp/gpgv.log 2>&1; then
+              echo "    InRelease VERIFIES under the key from (1)"
+            else
+              echo "    InRelease does NOT verify under the key from (1) -- DO NOT PIN IT"
+            fi
+            sed 's/^/       /' /tmp/gpgv.log
+          else
+            echo "    could not fetch $REPO/dists/vscodium/InRelease"
+          fi
+
+          echo
+          echo "=== (4) what VSCodium's own install docs point at ==="
+          # Confirms paulcarroty's repo is the one upstream documents, so the key
+          # URL is not just something we inherited. (Upstream documents the URL,
+          # not a fingerprint -- which is exactly why (2) and (3) are needed.)
+          curl -fsSL --max-time 60 \
+            https://raw.githubusercontent.com/VSCodium/vscodium/master/docs/index.md \
+            2>/dev/null | grep -nE 'pub\.gpg|keyrings|download\.vscodium|gitlab' \
+            | sed 's/^/    /' | head -20 \
+            || echo "    could not read upstream docs/index.md"
+
+          echo
+          echo "PIN IT ONLY IF: (1) printed exactly one primary fingerprint, a"
+          echo "keyserver in (2) returned that same fingerprint under a VSCodium"
+          echo "uid, and (3) said VERIFIES. Then add it to pins_for() in"
+          echo "packages/sysible-release/scripts/fetch-third-party-keyrings.sh."
 
       - name: What to do with this
         run: |
