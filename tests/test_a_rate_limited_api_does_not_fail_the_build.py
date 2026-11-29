@@ -48,6 +48,47 @@ def _api_fetches():
     return out
 
 
+def _fallback_guards(following):
+    """{var: line} for every `[ -n "$var" ] || var=...` in these lines."""
+    out = {}
+    for l in following:
+        m = re.search(r'\[\s*-n\s+"\$([A-Za-z_][A-Za-z_0-9]*)"\s*\]\s*\|\|\s*'
+                      r'([A-Za-z_][A-Za-z_0-9]*)=(\S+)', l)
+        if m and m.group(1) == m.group(2) and m.group(3):
+            out[m.group(1)] = l.strip()
+    return out
+
+
+def _derived_from(var, following):
+    """Vars assigned from $var in these lines -- the Tier B shape.
+
+    Tier B does not guard its tag directly. It derives a version from it and
+    guards THAT against the table's own pin:
+
+        _tb_tag=$($CURL ".../releases/latest" ...)
+        V=$(printf '%s' "${_tb_tag:-}" | grep -oE '[0-9]+\.[0-9]+...')
+        [ -n "$V" ] || V="$_tb_pin"
+
+    That is a correct fallback -- a 403 lands on the pinned version in the
+    table -- so the check has to follow the data, not insist on one spelling.
+    """
+    out = set()
+    for l in following:
+        m = re.match(r"\s*([A-Za-z_][A-Za-z_0-9]*)=", l)
+        if m and ("$" + var) in l or (m and ("${" + var) in l):
+            if m.group(1) != var:
+                out.add(m.group(1))
+    return out
+
+
+# pwsh_ver USED TO BE HERE and is deliberately gone. PowerShell no longer asks
+# api.github.com anything: it is installed by apt from Microsoft's signed prod
+# repo, so there is no tag to resolve and nothing to fall back to. An entry for
+# it would now fail for the right reason, which is why the list below is
+# discovered rather than written down.
+ALWAYS_PRESENT = {"helm_ver", "tofu_ver", "sops_ver"}
+
+
 def test_the_hook_still_fetches_through_that_api():
     """Guards the rest: if nothing matches, the test below proves nothing."""
     fetches = _api_fetches()
@@ -55,26 +96,51 @@ def test_the_hook_still_fetches_through_that_api():
         "only %d api.github.com fetches found — the scan has stopped working, "
         "not the hook stopped using the API" % len(fetches))
     names = {v for _, v, _ in fetches}
-    assert {"helm_ver", "tofu_ver", "sops_ver", "pwsh_ver"} <= names, names
+    assert ALWAYS_PRESENT <= names, (
+        "these resolve their version through the API and must still be found: "
+        "%s. Found: %s" % (sorted(ALWAYS_PRESENT - names), sorted(names)))
 
 
-@pytest.mark.parametrize("which", ["helm_ver", "tofu_ver", "sops_ver", "pwsh_ver"])
-def test_every_api_fetch_has_a_pinned_fallback(which):
-    """A 403 must pick a known-good version, not kill the build."""
-    for _, var, following in _api_fetches():
-        if var != which:
-            continue
-        blob = "\n".join(following)
-        pattern = r'\[\s*-n\s+"\$%s"\s*\]\s*\|\|\s*%s=' % (re.escape(var), re.escape(var))
-        assert re.search(pattern, blob), (
-            "%s has no pinned fallback. api.github.com is rate-limited per IP "
-            "and Actions runners share addresses, so this WILL return 403 and "
-            "the build will fail on a tool that was perfectly available.\n\n"
-            "Its three siblings do:\n"
-            '    [ -n "$helm_ver" ] || helm_ver=v3.16.3\n'
-            "Block was:\n%s" % (var, blob[:600]))
+@pytest.mark.parametrize(
+    "lineno,var", [(l, v) for l, v, _ in _api_fetches()],
+    ids=[v for _, v, _ in _api_fetches()])
+def test_every_api_fetch_has_a_pinned_fallback(lineno, var):
+    """A 403 must pick a known-good version, not kill the build.
+
+    DISCOVERED, NOT LISTED. This was parametrized over four hardcoded names,
+    and that is precisely how three uncovered fetches got in: _tb_tag, _kx_tag
+    and _uv_tag were all added later, none of them appeared in the list, and
+    the test went on passing while saying nothing about them. (All three do in
+    fact have fallbacks -- but nothing here was checking.) Parametrizing over
+    what the scan finds means a fetch added tomorrow is covered the moment it
+    exists.
+    """
+    following = None
+    for ln, v, f in _api_fetches():
+        if ln == lineno and v == var:
+            following = f
+            break
+    assert following is not None, "scan no longer finds %s at line %d" % (var, lineno)
+
+    guards = _fallback_guards(following)
+    if var in guards:
         return
-    pytest.fail("no api.github.com fetch captures %s" % which)
+
+    for d in _derived_from(var, following):
+        if d in guards:
+            return
+
+    pytest.fail(
+        "%s (line %d) has no pinned fallback, directly or on anything derived "
+        "from it. api.github.com is rate-limited per IP and Actions runners "
+        "share addresses, so this WILL return 403 and the build will fail on a "
+        "tool that was perfectly available.\n\n"
+        "Either guard it directly:\n"
+        '    [ -n "$%s" ] || %s=<known-good>\n'
+        "or guard what you derive from it, as the Tier B table does:\n"
+        '    [ -n "$V" ] || V="$_tb_pin"\n\n'
+        "Guards found nearby: %s\nBlock was:\n%s"
+        % (var, lineno, var, var, sorted(guards), "\n".join(following)[:600]))
 
 
 def test_the_sops_fallback_points_at_a_real_asset():

@@ -81,11 +81,29 @@ apt-get install -y --reinstall ca-certificates >/dev/null 2>&1 \
 update-ca-certificates --fresh >/dev/null 2>&1 || update-ca-certificates || true
 certs=$(grep -c 'BEGIN CERTIFICATE' /etc/ssl/certs/ca-certificates.crt 2>/dev/null || echo 0)
 echo "   trusted roots: $certs"
-if ! curl -fsS --connect-timeout 20 --max-time 60 -o /dev/null https://download.docker.com/linux/debian/gpg; then
-    echo "FATAL: HTTPS still fails to verify inside the chroot after rebuilding the"
-    echo "       CA store. The build network is intercepting TLS with a private CA."
-    echo "       Build on a clean network (the GitHub Actions runner) or drop the"
-    echo "       intercepting CA into live-build/config/extra-ca/ so it is trusted."
+# Confirm HTTPS really verifies before anything depends on it — without calling a
+# single blip "TLS is intercepted". This check used to be one un-retried curl at
+# download.docker.com, so one reset connection on a CI runner ended the build with
+# a diagnosis that was simply wrong. The Workstation edition hit exactly that
+# (`curl (35) Recv failure: Connection reset by peer`) and was fixed; this edition
+# kept the brittle version, which the edition diff turned up. Only a CONSISTENT
+# failure across several independent hosts means the trust store is broken or a
+# private CA is in the way, so retry each (--retry-all-errors covers a reset) and
+# accept the first that verifies.
+_probe="curl -fsS --connect-timeout 20 --max-time 60 --retry 5 --retry-delay 3 --retry-all-errors -o /dev/null"
+_https_ok=0
+for _u in https://download.docker.com/linux/debian/gpg \
+          https://api.github.com \
+          https://deb.debian.org; do
+    if $_probe "$_u"; then _https_ok=1; echo "   HTTPS verify OK via $_u"; break; fi
+    echo "   (HTTPS probe failed for $_u after retries — trying the next host)"
+done
+if [ "$_https_ok" -ne 1 ]; then
+    echo "FATAL: HTTPS fails to verify inside the chroot against EVERY probe host even"
+    echo "       after retries — the CA trust store is broken, or the build network is"
+    echo "       intercepting TLS with a private CA. Build on a clean network (the"
+    echo "       GitHub Actions runner) or drop the intercepting CA into"
+    echo "       live-build/config/extra-ca/ so it is trusted."
     exit 1
 fi
 
@@ -117,7 +135,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
     docker-ce docker-compose-plugin docker-buildx-plugin \
     kubectl kubeadm kubelet cri-tools kubernetes-cni \
-    google-cloud-cli azure-cli
+    google-cloud-cli azure-cli powershell
 
 # WHY kubeadm, kubelet, cri-tools AND kubernetes-cni, and not kubectl alone.
 #
@@ -273,7 +291,7 @@ sops_ver=$($CURL https://api.github.com/repos/getsops/sops/releases/latest 2>/de
 # PINNED FALLBACK, because the API is the fragile part, not sops.
 # api.github.com allows 60 unauthenticated requests an hour PER IP, and GitHub
 # Actions runners share addresses, so a 403 here is routine rather than
-# exceptional. helm, opentofu and powershell in this same file each pin a
+# exceptional. helm and opentofu in this same file each pin a
 # known-good version for exactly that reason; sops was the only one of the four
 # that did not, so a rate-limit answered with "no published sops release" and
 # killed a nine-minute build (Workstation run #86). The same 403 appears in that
@@ -389,7 +407,7 @@ printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _tb_name _tb_repo _tb_pi
     [ -n "$_tb_name" ] || continue
 
     # The API gives the real latest; the pin is what keeps a 403 from killing
-    # the build, exactly as it does for helm, opentofu, sops and powershell.
+    # the build, exactly as it does for helm, opentofu and sops.
     # api.github.com allows 60 unauthenticated requests an hour PER IP and
     # Actions runners share addresses, so a 403 here is routine.
     _tb_tag=$($CURL "https://api.github.com/repos/${_tb_repo}/releases/latest" 2>/dev/null \
@@ -499,40 +517,52 @@ done
 rm -rf /tmp/uv.tgz /tmp/x-uv
 echo "   uv ok (sha256 verified)"
 
-# PowerShell — Microsoft's official .deb from the PowerShell GitHub releases,
-# which ships BOTH amd64 and arm64 (the Debian prod apt feed is amd64-only, so it
-# would leave arm64 systems without it). apt resolves its runtime deps (libicu,
-# less, locales). Best-effort so a download hiccup can't fail the ISO.
-echo "== powershell (official .deb) =="
-pwsh_ver=$($CURL https://api.github.com/repos/PowerShell/PowerShell/releases/latest 2>/dev/null \
-    | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
-[ -n "$pwsh_ver" ] || pwsh_ver=v7.4.6
-pwsh_num=${pwsh_ver#v}
-pwsh_url="https://github.com/PowerShell/PowerShell/releases/download/${pwsh_ver}/powershell_${pwsh_num}-1.deb_${ARCH}.deb"
-# REQUIRED. The GitHub release ships both amd64 and arm64 (noted above), so
-# neither architecture has an excuse to skip it. 2>/dev/null is gone for the same
-# reason as eza: a failure that stops the build must say why.
+# --- END OF THE DOWNLOAD-AND-VERIFY SECTION ---------------------------------
+# vendor-dryrun.yml extracts everything from the TIER B header above down to
+# this line and runs it on a runner, so the dry-run exercises the strings that
+# actually ship instead of a copy of them.
 #
-# THIS IS THE ONE BINARY HERE STILL INSTALLED UNVERIFIED, and it is not for want
-# of looking. The release does publish hashes.sha256 -- 23 lines of it -- but it
-# covers the TARBALLS only: there is not one entry mentioning a .deb
-# (vendor-dryrun run #5 fetched it and searched). The .deb is what gets
-# installed, because it is what lets apt resolve libicu, less and locales, and
-# because Microsoft's own prod apt feed is amd64-only, which is why this release
-# is used at all.
+# This line is a SENTINEL, not decoration. The end anchor used to be the first
+# line of the PowerShell comment below; rewording that comment turned the sed
+# range into "to end of file" and would have fed the whole rest of this hook to
+# the dry-run. An anchor made of prose is an anchor that rots.
 #
-# apt verifies REPOSITORY signatures, not a local file handed to it, so
-# `apt-get install /tmp/powershell.deb` checks nothing about provenance.
+# Do not delete it, and do not add a download that needs verifying below it.
+# ----------------------------------------------------------------------------
+# PowerShell — installed by apt from Microsoft's own signed repository, in the
+# apt-get line near the top of this file, alongside azure-cli.
 #
-# The honest options are to switch to the tarball (verifiable, but then the
-# runtime dependencies become this script's problem) or to pin a hash per
-# architecture the way eza now does. Both are changes to a working install,
-# so it is named here and tracked rather than quietly changed before a build.
-$CURL "$pwsh_url" -o /tmp/powershell.deb \
-    || { echo "ERROR: could not download powershell from $pwsh_url." >&2; exit 1; }
-apt-get install -y --no-install-recommends /tmp/powershell.deb \
-    || { echo "ERROR: powershell .deb failed to install for $ARCH." >&2; exit 1; }
-rm -f /tmp/powershell.deb
-echo "powershell ok ($pwsh_ver $ARCH)"
+# CORRECTED, and this was the last unverified install in the file. This block
+# used to fetch powershell_<ver>-1.deb_<arch>.deb from the PowerShell GitHub
+# release and hand it to `apt-get install` out of /tmp, checking nothing at all:
+# that release publishes hashes.sha256 for the TARBALLS only, with no .deb among
+# its 23 lines (vendor-dryrun run #5 fetched it and searched). The comment here
+# defended that by stating Microsoft's Debian prod feed was amd64-only, so the
+# GitHub .deb was the only way to serve arm64.
+#
+# That premise was false, and it was never checked. packages.microsoft.com's
+# debian/12/prod feed serves powershell on BOTH architectures: binary-amd64 and
+# binary-arm64 each answer 200 and each carries a `Package: powershell` stanza,
+# newest 7.6.10-1.deb on both. Its dists/bookworm/InRelease carries a good
+# signature from BC528686B50D79E339D3721CEB3E94ADBE1229CF — the fingerprint
+# fetch-third-party-keyrings.sh already pins for microsoft.gpg, and the same key
+# azure-cli is already installed with.
+#
+# So this needs no checked-in hash, and should not have one. apt verifies the
+# repository SIGNATURE, which is exactly what a .deb sitting in /tmp can never be
+# checked against, and it resolves libicu/libssl/libgssapi through the
+# alternation in the package's own Depends. It also retires the v7.4.6 fallback
+# that a rate-limited API call used to strand this on.
+#
+# What is left here is the assertion that it actually arrived. An advertised tool
+# that quietly failed to install is the single failure this file exists to catch,
+# and moving an install into an apt line is exactly how that goes unnoticed.
+echo "== powershell (Microsoft signed apt repo) =="
+if ! command -v pwsh >/dev/null 2>&1; then
+    echo "FATAL: pwsh is not installed. The microsoft-prod apt repo did not deliver" >&2
+    echo "       the powershell package for $ARCH." >&2
+    exit 1
+fi
+echo "powershell ok ($ARCH, signature-verified by apt)"
 
 echo "== Sysible vendor tools done =="

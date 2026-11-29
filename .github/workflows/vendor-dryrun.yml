@@ -63,9 +63,22 @@ jobs:
               arm64) echo 'ARCH=arm64; GNU_ARCH=aarch64' ;;
             esac
             sed -n '/^verify_sha256() {/,/^}/p'            "$HOOK"
-            sed -n '/^# TIER B — the rest of the toolchain/,/^# PowerShell — Microsoft/p' "$HOOK" \
+            # The end anchor is a SENTINEL comment in the hook, not prose. It was
+            # the first line of the PowerShell comment until that comment was
+            # reworded, at which point the range silently became "to end of file".
+            sed -n '/^# TIER B — the rest of the toolchain/,/^# --- END OF THE DOWNLOAD-AND-VERIFY SECTION/p' "$HOOK" \
               | sed '$d'
           } > /tmp/tierb.sh
+
+          # Prove the range TERMINATED. Without the sentinel, sed runs to EOF and
+          # this script carries code it was never meant to; `command -v pwsh`
+          # exists only below the sentinel, so finding it means the cut overran.
+          if grep -q 'command -v pwsh' /tmp/tierb.sh; then
+            echo "FATAL: the Tier B extraction ran past its sentinel and swallowed the" >&2
+            echo "       rest of the hook. Check the END OF THE DOWNLOAD-AND-VERIFY" >&2
+            echo "       SECTION line in $HOOK." >&2
+            exit 1
+          fi
 
           echo "=== extracted $(wc -l < /tmp/tierb.sh) lines; running for $ARCH ==="
           sh -n /tmp/tierb.sh
@@ -82,7 +95,62 @@ jobs:
             fi
           done
 
-      - name: Can PowerShell's .deb be verified, and what is eza's hash?
+      - name: Is powershell really in Microsoft's signed repo for this arch?
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          # The hook no longer downloads PowerShell's .deb. It installs the
+          # powershell package from Microsoft's signed Debian 12 "prod" feed,
+          # which replaced the last unverified install in the file.
+          #
+          # Two claims hold that up, and this step checks both instead of
+          # trusting them, because the thing it replaced was justified by a claim
+          # about this very feed that was false and had never been tested.
+          FEED=https://packages.microsoft.com/debian/12/prod
+          PROV=packages/sysible-release/scripts/fetch-third-party-keyrings.sh
+
+          echo "=== claim 1: the feed carries powershell for $ARCH ==="
+          curl -fsSL --retry 3 --retry-delay 3 \
+            "$FEED/dists/bookworm/main/binary-$ARCH/Packages.gz" -o /tmp/P.gz
+          ver=$(zcat /tmp/P.gz \
+                | awk 'BEGIN{RS="\n\n"} /(^|\n)Package: powershell\n/' \
+                | grep '^Version:' | sed 's/Version: //' | sort -V | tail -1)
+          if [ -z "$ver" ]; then
+            echo "FATAL: no powershell package for $ARCH in $FEED. The hook's apt" >&2
+            echo "       install would fail and the image would ship without pwsh." >&2
+            exit 1
+          fi
+          echo "  >> powershell $ver available for $ARCH"
+
+          echo "=== claim 2: its InRelease is signed by the fingerprint we pin ==="
+          PIN=$(grep -oE 'microsoft\.gpg\)[[:space:]]*echo[[:space:]]+"[0-9A-Fa-f]{40}"' "$PROV" \
+                | grep -oE '[0-9A-Fa-f]{40}')
+          if [ -z "$PIN" ]; then
+            echo "FATAL: no pinned fingerprint for microsoft.gpg in $PROV" >&2
+            exit 1
+          fi
+          echo "  pinned: $PIN"
+
+          curl -fsSL --retry 3 https://packages.microsoft.com/keys/microsoft.asc -o /tmp/ms.asc
+          export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          gpg --quiet --import /tmp/ms.asc
+          got=$(gpg --with-colons --fingerprint | awk -F: '/^fpr:/{print $10; exit}')
+          if [ "$got" != "$(echo "$PIN" | tr 'a-f' 'A-F')" ]; then
+            echo "FATAL: microsoft.asc now serves $got, but $PROV pins $PIN." >&2
+            exit 1
+          fi
+          echo "  >> microsoft.asc matches the pin"
+
+          curl -fsSL --retry 3 "$FEED/dists/bookworm/InRelease" -o /tmp/InRelease
+          if ! gpg --status-fd 1 --verify /tmp/InRelease 2>/dev/null | grep -q GOODSIG; then
+            echo "FATAL: the prod feed's InRelease is NOT signed by the pinned key, so" >&2
+            echo "       apt could not verify the powershell package." >&2
+            exit 1
+          fi
+          echo "  >> InRelease carries a good signature from the pinned key"
+
+      - name: Does eza's pinned hash still match what upstream serves?
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -90,28 +158,6 @@ jobs:
           CURL="curl -fsSL --connect-timeout 20 --max-time 300"
           case "$ARCH" in amd64) GNU=x86_64 ;; arm64) GNU=aarch64 ;; esac
 
-          echo "=== PowerShell: does hashes.sha256 cover the .deb we install? ==="
-          # The hook installs the .deb, not the tarball. The release publishes
-          # hashes.sha256; whether it has an entry for the .deb decides whether
-          # the install can be made to fail closed like the others.
-          pv=$($CURL https://api.github.com/repos/PowerShell/PowerShell/releases/latest 2>/dev/null \
-               | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
-          pv=${pv:-v7.7.0}; pn=${pv#v}
-          deb="powershell_${pn}-1.deb_${ARCH}.deb"
-          echo "  release $pv, looking for: $deb"
-          if $CURL "https://github.com/PowerShell/PowerShell/releases/download/${pv}/hashes.sha256" -o /tmp/ps.sums; then
-            echo "  hashes.sha256 fetched ($(wc -l < /tmp/ps.sums) lines)"
-            if grep -qE "[[:space:]]\*?${deb}\$" /tmp/ps.sums; then
-              echo "  >> COVERED: $(grep -E "[[:space:]]\*?${deb}\$" /tmp/ps.sums)"
-            else
-              echo "  >> NOT COVERED — entries that mention deb:"
-              grep -i 'deb' /tmp/ps.sums | sed 's/^/     /' || echo "     (none)"
-            fi
-          else
-            echo "  hashes.sha256 could not be fetched"
-          fi
-
-          echo
           echo "=== eza: upstream publishes no checksum, so compute one to pin ==="
           ev=$($CURL https://api.github.com/repos/eza-community/eza/releases/latest 2>/dev/null \
                | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)

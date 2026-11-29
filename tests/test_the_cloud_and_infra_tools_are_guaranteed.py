@@ -351,7 +351,21 @@ NOT_AN_ARTIFACT = {"/dev/null"}
 # powershell remains, and the reason is now established rather than unknown:
 # its release publishes hashes.sha256, and that file covers the tarballs only
 # -- not one entry mentions a .deb, which is what the hook installs.
-UNVERIFIED_BY_NECESSITY = {"/tmp/powershell.deb"}
+# powershell LEFT this list too, and the set is now EMPTY -- every artifact this
+# hook downloads is checked against a published checksum before it is installed.
+#
+# It left because the reason it was here turned out to be false. The hook
+# downloaded Microsoft's .deb from a GitHub release and installed it unchecked,
+# on the stated grounds that the Debian prod apt feed was amd64-only. That feed
+# serves powershell for amd64 AND arm64, and its bookworm InRelease is signed by
+# the fingerprint fetch-third-party-keyrings.sh already pins for microsoft.gpg,
+# so the install moved to apt from a signed repository. apt verifies the
+# repository signature -- strictly better than any hash this repo could check in,
+# and the one guarantee a .deb sitting in /tmp could never be given.
+#
+# KEEP THIS EMPTY. An entry here is a binary installed on trust alone; adding one
+# needs the same standard of proof that emptied it, not a comment.
+UNVERIFIED_BY_NECESSITY: set = set()
 
 
 def test_every_downloaded_artifact_is_verified_before_it_is_installed():
@@ -442,3 +456,93 @@ def test_nothing_is_downloaded_straight_into_the_image():
         "these download straight onto an executable path instead of to /tmp, "
         "so there is no point at which they could be verified: %s" % offenders
     )
+
+
+# ---------------------------------------------------------------------------
+# The signed Microsoft repo that replaced the unverified PowerShell .deb.
+#
+# These are wiring tests, deliberately. A .sources file can be correct, pinned
+# and completely inert: github-cli.sources sat in this repo, properly signed,
+# and debian/install never listed it, so it never reached an image and `gh` was
+# simply absent. Prose in a hook comment is not an install either. So each link
+# in the chain is asserted separately -- the file exists, the package installs
+# it, the key it names is fingerprint-pinned, and the hook actually asks apt for
+# the package.
+# ---------------------------------------------------------------------------
+
+_REL = "packages/sysible-release"
+_MSPROD = _REL + "/apt/sources.list.d/microsoft-prod.sources"
+
+
+def _read(rel):
+    import pathlib
+    f = pathlib.Path(__file__).resolve().parent.parent / rel
+    assert f.is_file(), "missing: " + rel
+    return f.read_text(encoding="utf-8")
+
+
+def test_the_microsoft_prod_repo_is_configured_for_both_architectures():
+    src = _read(_MSPROD)
+    fields = {}
+    for line in src.splitlines():
+        if line.startswith("#") or ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        fields[k.strip()] = v.strip()
+
+    assert fields.get("URIs") == "https://packages.microsoft.com/debian/12/prod", \
+        "the prod feed URI changed: %r" % fields.get("URIs")
+    assert fields.get("Suites") == "bookworm", fields.get("Suites")
+    assert fields.get("Signed-By") == "/usr/share/keyrings/microsoft.gpg", \
+        "powershell's integrity rests on this keyring: %r" % fields.get("Signed-By")
+
+    arches = (fields.get("Architectures") or "").split()
+    for a in ("amd64", "arm64"):
+        assert a in arches, (
+            "%s is missing from Architectures. The whole reason this repo "
+            "replaced the GitHub .deb is that it serves both." % a)
+
+
+def test_the_microsoft_prod_repo_is_actually_installed_into_the_image():
+    """github-cli.sources was present, pinned, and never installed."""
+    install = _read(_REL + "/debian/install")
+    rows = [r.split() for r in install.splitlines() if r.strip() and not r.startswith("#")]
+    shipped = {r[0] for r in rows if len(r) >= 2}
+    assert "apt/sources.list.d/microsoft-prod.sources" in shipped, (
+        "microsoft-prod.sources is not in debian/install, so sysible-release "
+        "does not ship it, so apt never sees the repo and powershell cannot "
+        "install. Listed: %s" % sorted(s for s in shipped if ".sources" in s))
+
+
+def test_the_microsoft_keyring_is_fingerprint_pinned():
+    prov = _read(_REL + "/scripts/fetch-third-party-keyrings.sh")
+    assert "microsoft.gpg" in prov, \
+        "the provisioner does not place microsoft.gpg at all"
+    import re as _re
+    m = _re.search(r"microsoft\.gpg\)\s*echo\s+\"?([0-9A-Fa-f]{40})", prov)
+    assert m, (
+        "no 40-hex fingerprint is pinned for microsoft.gpg. Without a pin, "
+        "whatever that URL serves becomes a trusted apt source, and powershell "
+        "now comes from a Microsoft repo.")
+
+
+def test_the_hook_asks_apt_for_powershell_and_checks_it_arrived():
+    hook = _read("live-build/config/hooks/normal/"
+                 "8000-sysible-vendor-tools.hook.chroot")
+
+    # The install is an apt-get line now, not a download.
+    assert "powershell" in hook.split("apt-get install -y --no-install-recommends")[1] \
+        .split("\n\n")[0], "powershell is not in the apt install list"
+
+    # And the old unverified path is really gone, not merely commented about.
+    for gone in ("pwsh_url", "/tmp/powershell.deb", "pwsh_num"):
+        code = [l for l in hook.splitlines()
+                if gone in l and not l.lstrip().startswith("#")]
+        assert not code, (
+            "%s still appears in live code: %s. The .deb download was supposed "
+            "to be replaced by the signed apt repo." % (gone, code))
+
+    # An install moved into an apt line is exactly the kind that silently stops
+    # happening, so the hook must still fail when pwsh is absent.
+    assert "command -v pwsh" in hook, \
+        "nothing checks that powershell actually installed"
