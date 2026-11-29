@@ -1,0 +1,164 @@
+name: Probe vendor tool sources
+
+# WHY THIS EXISTS.
+#
+# Every vendor tool on the ISO is installed by 8000-sysible-vendor-tools.hook.chroot,
+# which FAILS CLOSED: a wrong asset name, or a checksum it cannot fetch, aborts
+# the build. That is the right behaviour -- it is what stopped ISOs shipping
+# without k9s, eza and sops -- and it means a vendor tool must never be added on
+# a remembered asset name. One wrong guess costs a 45-minute build.
+#
+# Asset names cannot be checked from every environment: an agent session whose
+# GitHub access is scoped to this repository gets 403 from api.github.com for
+# third-party repos, release pages are blocked, and release download URLs come
+# back 302 whether the asset exists or not (a deliberately bogus name 302s too),
+# so there is no signal to read.
+#
+# This job does the checking somewhere that CAN: a runner with ordinary network
+# and API access. It builds NO ISO and ships nothing. It resolves each tool's
+# current release, prints the real linux asset names for amd64 and arm64, says
+# whether a checksum file exists beside them, and simulates the apt candidates
+# against the repos sysible-release configures. Read its summary, then add the
+# confirmed names to the hook.
+#
+# It is deliberately NON-FATAL per tool: a tool that cannot be resolved is
+# reported, not a failure, because the job's product is the table.
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "dpkg architecture to probe for"
+        required: false
+        default: amd64
+        type: choice
+        options: [amd64, arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm
+    steps:
+      - name: Tools this job needs
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+              curl ca-certificates gnupg jq unzip
+          update-ca-certificates || true
+
+      - name: GitHub-release assets
+        env:
+          # The API is 60/hr per IP unauthenticated and runners share addresses,
+          # which is what killed a build when sops had no pinned fallback. Use
+          # the job's own token so this job is not the next thing to hit it.
+          GH_TOKEN: ${{ github.token }}
+          WANT_ARCH: ${{ inputs.arch }}
+        run: |
+          set -u
+          case "$WANT_ARCH" in
+            amd64) GNU=x86_64 ;;
+            arm64) GNU=aarch64 ;;
+          esac
+          echo "probing for dpkg arch=$WANT_ARCH (gnu=$GNU)"
+          echo
+
+          probe() {
+            repo="$1"
+            body=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                   -H "Accept: application/vnd.github+json" \
+                   --connect-timeout 15 --max-time 60 \
+                   "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null) || {
+              echo "## $repo"; echo "   COULD NOT RESOLVE (api error)"; echo; return 0; }
+            tag=$(printf '%s' "$body" | jq -r '.tag_name // "?"')
+            echo "## $repo    latest=$tag"
+            printf '%s' "$body" | jq -r '.assets[].name' 2>/dev/null \
+              | grep -iE "linux|checksum|sha256|\.sig$|\.pem$" \
+              | sed 's/^/     /' | head -24
+            echo "   --- matching THIS arch ---"
+            printf '%s' "$body" | jq -r '.assets[].name' 2>/dev/null \
+              | grep -iE "linux" | grep -iE "$WANT_ARCH|$GNU" \
+              | sed 's/^/     >> /' || echo "     >> NONE matched $WANT_ARCH/$GNU"
+            echo
+          }
+
+          for r in stern/stern ahmetb/kubectx kubernetes-sigs/kustomize \
+                   argoproj/argo-cd fluxcd/flux2 sigstore/cosign \
+                   gitleaks/gitleaks gruntwork-io/terragrunt \
+                   terraform-linters/tflint grafana/k6 astral-sh/uv \
+                   wagoodman/dive nektos/act aquasecurity/trivy \
+                   anchore/syft derailed/k9s eza-community/eza getsops/sops; do
+            probe "$r"
+          done
+
+      - name: apt candidates, against the repos sysible-release configures
+        env:
+          WANT_ARCH: ${{ inputs.arch }}
+        run: |
+          set -u
+          export DEBIAN_FRONTEND=noninteractive
+          install -d -m0755 /usr/share/keyrings
+
+          # The Kubernetes community repo: the same one kubectl already comes
+          # from on the ISO, which is why kubeadm and cri-tools are candidates.
+          curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.31/deb/Release.key \
+            | gpg --dearmor -o /usr/share/keyrings/kubernetes.gpg
+          cat > /etc/apt/sources.list.d/kubernetes.sources <<'SRC'
+          Types: deb
+          URIs: https://pkgs.k8s.io/core:/stable:/v1.31/deb/
+          Suites: /
+          Signed-By: /usr/share/keyrings/kubernetes.gpg
+          SRC
+
+          apt-get update || true
+          echo
+          echo "=== what the Kubernetes repo actually offers ==="
+          apt-cache search . 2>/dev/null | sort | sed 's/^/   /' | head -40 || true
+          echo
+          for p in kubectl kubeadm kubelet cri-tools kubernetes-cni; do
+            printf '%-16s ' "$p"
+            if apt-get install -s -y "$p" >/dev/null 2>&1; then
+              echo "RESOLVES  ($(apt-cache policy "$p" 2>/dev/null | awk '/Candidate:/{print $2}'))"
+            else
+              echo "NOT AVAILABLE"
+            fi
+          done
+
+      - name: AWS CLI v2 — installer and its signing key
+        run: |
+          set -u
+          for a in x86_64 aarch64; do
+            printf 'awscli-exe-linux-%-9s zip=%s sig=%s\n' "$a" \
+              "$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 60 https://awscli.amazonaws.com/awscli-exe-linux-$a.zip)" \
+              "$(curl -sS -o /dev/null -I -w '%{http_code}' --max-time 60 https://awscli.amazonaws.com/awscli-exe-linux-$a.zip.sig)"
+          done
+          echo
+          echo "=== AWS CLI v2 public key, and the fingerprint to PIN ==="
+          # AWS publishes this in the CLI v2 user guide. Printing its fingerprint
+          # here is the point: the hook must pin a fingerprint, and that constant
+          # has to come from somewhere it was actually read, not from memory.
+          if curl -fsSL --max-time 60 \
+               https://docs.aws.amazon.com/cli/latest/userguide/aws-cli-public-key.asc \
+               -o /tmp/aws.asc; then
+            gpg --show-keys --with-fingerprint --with-colons /tmp/aws.asc 2>/dev/null \
+              | awk -F: '/^fpr:/ {print "   FPR: " $10}'
+            gpg --show-keys /tmp/aws.asc 2>/dev/null | sed 's/^/   /'
+          else
+            echo "   could not fetch the key from the user guide — try the signing"
+            echo "   key documented for your region/version before pinning anything"
+          fi
+
+      - name: What to do with this
+        run: |
+          echo "Read the logs above. For each tool you intend to add:"
+          echo "  * copy the EXACT asset name for both amd64 and arm64;"
+          echo "  * note whether a checksum file ships beside it (the hook"
+          echo "    refuses to install anything it cannot verify);"
+          echo "  * note the current tag, which becomes the pinned fallback"
+          echo "    version for when api.github.com answers 403."
+          echo "Nothing is installed or shipped by this job."
