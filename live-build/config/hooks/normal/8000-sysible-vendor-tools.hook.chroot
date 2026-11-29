@@ -275,6 +275,141 @@ install -m0755 /tmp/sops /usr/local/bin/sops
 rm -f /tmp/sops
 echo "sops ok ($sops_ver $ARCH, sha256 verified)"
 
+# ---------------------------------------------------------------------------
+# TIER B — the rest of the toolchain, table-driven.
+#
+# ONE ROW PER TOOL rather than fourteen copy-pasted blocks. The blocks would
+# differ only in strings, and strings are exactly where the mistakes live: of
+# the names below, FIVE are traps that do not follow the pattern a reasonable
+# person would assume, and each one written from memory is a failed build
+# twenty minutes in --
+#
+#   kustomize  the git tag is "kustomize/v5.8.3", not "v5.8.3"
+#   uv         the tag has NO leading v ("0.13.10")
+#   gitleaks   amd64 is linux_x64,    not linux_amd64
+#   kubectx    amd64 is linux_x86_64, not linux_amd64
+#   trivy      Linux-64bit / Linux-ARM64, not amd64 / arm64
+#
+# Every name here was read off the published asset list for both architectures
+# (vendor-probe.yml runs #1 and #2), not recalled. vendor-dryrun.yml exercises
+# this same table standalone, so a wrong name fails in two minutes rather than
+# inside an ISO build.
+#
+# COSIGN IS DELIBERATELY ABSENT. It publishes only per-asset .sigstore.json and
+# no plain checksum file, so there is nothing verify_sha256 can read -- and this
+# file does not install binaries it cannot verify. Verifying a sigstore bundle
+# needs cosign, which is the thing being installed.
+#
+# Fields: name | repo | pinned | asset(${V},${ARCH},${GNU}) | sums | member
+#   member: the path inside a tar/zip to extract, or "-" for a bare binary.
+SYSIBLE_TIER_B="
+stern|stern/stern|1.35.0|stern_${V}_linux_${ARCH}.tar.gz|checksums.txt|stern
+kustomize|kubernetes-sigs/kustomize|5.8.3|kustomize_v${V}_linux_${ARCH}.tar.gz|checksums.txt|kustomize
+argocd|argoproj/argo-cd|3.6.3|argocd-linux-${ARCH}|cli_checksums.txt|-
+flux|fluxcd/flux2|2.10.1|flux_${V}_linux_${ARCH}.tar.gz|flux_${V}_checksums.txt|flux
+gitleaks|gitleaks/gitleaks|8.30.1|gitleaks_${V}_linux_${GLARCH}.tar.gz|gitleaks_${V}_checksums.txt|gitleaks
+terragrunt|gruntwork-io/terragrunt|1.2.3|terragrunt_linux_${ARCH}|SHA256SUMS|-
+tflint|terraform-linters/tflint|0.66.0|tflint_linux_${ARCH}.zip|checksums.txt|tflint
+k6|grafana/k6|2.4.0|k6-v${V}-linux-${ARCH}.tar.gz|k6-v${V}-checksums.txt|k6-v${V}-linux-${ARCH}/k6
+dive|wagoodman/dive|0.13.1|dive_${V}_linux_${ARCH}.tar.gz|dive_${V}_checksums.txt|dive
+act|nektos/act|0.2.99|act_Linux_${ACTARCH}.tar.gz|checksums.txt|act
+trivy|aquasecurity/trivy|0.76.2|trivy_${V}_Linux-${TRARCH}.tar.gz|trivy_${V}_checksums.txt|trivy
+syft|anchore/syft|1.57.2|syft_${V}_linux_${ARCH}.tar.gz|syft_${V}_checksums.txt|syft
+"
+
+# Per-tool architecture spellings, because four upstreams disagree with dpkg.
+case "$ARCH" in
+    amd64) GLARCH=x64;   ACTARCH=x86_64; TRARCH=64bit ;;
+    arm64) GLARCH=arm64; ACTARCH=arm64;  TRARCH=ARM64 ;;
+esac
+
+echo "== Tier B toolchain =="
+printf '%s\n' "$SYSIBLE_TIER_B" | while IFS='|' read -r _name _repo _pin _asset _sums _member; do
+    [ -n "$_name" ] || continue
+
+    # The API gives the real latest; the pin is what keeps a 403 from killing
+    # the build, exactly as it does for helm, opentofu, sops and powershell.
+    # api.github.com allows 60 unauthenticated requests an hour PER IP and
+    # Actions runners share addresses, so a 403 here is routine.
+    _tag=$($CURL "https://api.github.com/repos/${_repo}/releases/latest" 2>/dev/null \
+           | grep -oE '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\(.*\)"$/\1/')
+    V=$(printf '%s' "${_tag:-}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+    [ -n "$V" ] || V="$_pin"
+
+    # kustomize tags its releases "kustomize/vX.Y.Z"; everything else here is
+    # "vX.Y.Z" except uv, which has no v at all. Rebuild the tag from the
+    # version rather than trusting whatever the API handed back.
+    case "$_name" in
+        kustomize) _tagpath="kustomize/v${V}" ;;
+        *)         _tagpath="v${V}" ;;
+    esac
+    _base="https://github.com/${_repo}/releases/download/${_tagpath}"
+
+    _a=$(eval "printf '%s' \"$_asset\"")
+    _s=$(eval "printf '%s' \"$_sums\"")
+    _m=$(eval "printf '%s' \"$_member\"")
+
+    echo "-- ${_name} ${V} (${_a})"
+    $CURL "${_base}/${_a}" -o "/tmp/${_name}.dl" \
+        || { echo "ERROR: could not download ${_name} from ${_base}/${_a}" >&2; exit 1; }
+    verify_sha256 "/tmp/${_name}.dl" "${_base}/${_s}" "${_a}"
+
+    case "$_a" in
+        *.tar.gz)
+            tar xz -C /tmp -f "/tmp/${_name}.dl" "$_m" \
+                || { echo "ERROR: ${_m} not found in ${_a}" >&2; exit 1; }
+            install -m0755 "/tmp/${_m}" "/usr/local/bin/${_name}" ;;
+        *.zip)
+            command -v unzip >/dev/null 2>&1 || apt-get install -y --no-install-recommends unzip
+            unzip -o -q -d /tmp "/tmp/${_name}.dl" "$_m" \
+                || { echo "ERROR: ${_m} not found in ${_a}" >&2; exit 1; }
+            install -m0755 "/tmp/${_m}" "/usr/local/bin/${_name}" ;;
+        *)
+            install -m0755 "/tmp/${_name}.dl" "/usr/local/bin/${_name}" ;;
+    esac
+    rm -f "/tmp/${_name}.dl"
+    echo "   ${_name} ok (sha256 verified)"
+done || exit 1
+
+# kubens ships in the same release as kubectx, as its own asset, so it is one
+# extra fetch rather than a row of its own.
+echo "== kubectx / kubens =="
+case "$ARCH" in amd64) _KXA=x86_64 ;; arm64) _KXA=arm64 ;; esac
+_kx_tag=$($CURL "https://api.github.com/repos/ahmetb/kubectx/releases/latest" 2>/dev/null \
+          | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+[ -n "$_kx_tag" ] || _kx_tag=v0.11.0
+_kx_base="https://github.com/ahmetb/kubectx/releases/download/${_kx_tag}"
+for _kx in kubectx kubens; do
+    _kxa="${_kx}_${_kx_tag}_linux_${_KXA}.tar.gz"
+    $CURL "${_kx_base}/${_kxa}" -o "/tmp/${_kx}.tgz" \
+        || { echo "ERROR: could not download ${_kx} from ${_kx_base}/${_kxa}" >&2; exit 1; }
+    verify_sha256 "/tmp/${_kx}.tgz" "${_kx_base}/checksums.txt" "${_kxa}"
+    tar xz -C /tmp -f "/tmp/${_kx}.tgz" "$_kx" \
+        || { echo "ERROR: ${_kx} not found in its tarball" >&2; exit 1; }
+    install -m0755 "/tmp/${_kx}" "/usr/local/bin/${_kx}"
+    rm -f "/tmp/${_kx}.tgz" "/tmp/${_kx}"
+    echo "   ${_kx} ok (sha256 verified)"
+done
+
+# uv: its tags carry NO leading v, and it publishes a .sha256 PER ASSET rather
+# than one checksums file -- so verify_sha256 is called without an entry name,
+# which makes it take the single hash in that file.
+echo "== uv =="
+_uv_tag=$($CURL "https://api.github.com/repos/astral-sh/uv/releases/latest" 2>/dev/null \
+          | grep -oE '"tag_name": *"[0-9.]+"' | grep -oE '[0-9.]+' | head -1)
+[ -n "$_uv_tag" ] || _uv_tag=0.13.10
+_uv_asset="uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz"
+_uv_base="https://github.com/astral-sh/uv/releases/download/${_uv_tag}"
+$CURL "${_uv_base}/${_uv_asset}" -o /tmp/uv.tgz \
+    || { echo "ERROR: could not download uv from ${_uv_base}/${_uv_asset}" >&2; exit 1; }
+verify_sha256 /tmp/uv.tgz "${_uv_base}/${_uv_asset}.sha256"
+tar xz -C /tmp -f /tmp/uv.tgz \
+    || { echo "ERROR: could not extract uv" >&2; exit 1; }
+install -m0755 "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu/uv"  /usr/local/bin/uv
+install -m0755 "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu/uvx" /usr/local/bin/uvx
+rm -rf /tmp/uv.tgz "/tmp/uv-${GNU_ARCH}-unknown-linux-gnu"
+echo "   uv ok (sha256 verified)"
+
 # PowerShell — Microsoft's official .deb from the PowerShell GitHub releases,
 # which ships BOTH amd64 and arm64 (the Debian prod apt feed is amd64-only, so it
 # would leave arm64 systems without it). apt resolves its runtime deps (libicu,

@@ -1,0 +1,125 @@
+name: Dry-run the vendor tool installs
+
+# WHY THIS EXISTS, and why it is not the ISO build.
+#
+# The vendor hook FAILS CLOSED: one wrong asset name, or a checksum file it
+# cannot read, aborts the build -- correctly, but twenty minutes in, after
+# debootstrap and a full package install have already run. A Workstation ISO
+# was lost that way, and the cost is the same whether the mistake is a typo or
+# an upstream renaming an asset between releases.
+#
+# This job runs the REAL Tier B block out of the real hook, for BOTH
+# architectures, in about two minutes. It does not build an image and it ships
+# nothing; it downloads each tool and verifies it exactly as the hook would.
+# Both arches can be checked from one x86 runner because downloading and
+# checksumming an arm64 tarball does not require running it.
+#
+# Run this before cutting an ISO. "Done" means verified, not committed.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot'
+
+permissions:
+  contents: read
+
+jobs:
+  dryrun:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools this job needs
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates unzip tar gzip
+          update-ca-certificates || true
+
+      - name: Run the hook's own Tier B block for ${{ matrix.arch }}
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          HOOK=live-build/config/hooks/normal/8000-sysible-vendor-tools.hook.chroot
+
+          # Cut the REAL verify_sha256 and the REAL Tier B table out of the
+          # hook, so this tests the strings that actually ship rather than a
+          # copy of them that can drift.
+          {
+            echo 'set -eu'
+            echo 'CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 3"'
+            case "$ARCH" in
+              amd64) echo 'ARCH=amd64; GNU_ARCH=x86_64' ;;
+              arm64) echo 'ARCH=arm64; GNU_ARCH=aarch64' ;;
+            esac
+            sed -n '/^verify_sha256() {/,/^}/p'            "$HOOK"
+            sed -n '/^# TIER B — the rest of the toolchain/,/^# PowerShell — Microsoft/p' "$HOOK" \
+              | sed '$d'
+          } > /tmp/tierb.sh
+
+          echo "=== extracted $(wc -l < /tmp/tierb.sh) lines; running for $ARCH ==="
+          sh -n /tmp/tierb.sh
+          sh /tmp/tierb.sh
+
+          echo
+          echo "=== what landed ==="
+          for b in stern kustomize argocd flux gitleaks terragrunt tflint k6 \
+                   dive act trivy syft kubectx kubens uv uvx; do
+            if [ -x "/usr/local/bin/$b" ]; then
+              printf '  %-12s %s bytes\n' "$b" "$(stat -c%s /usr/local/bin/$b)"
+            else
+              echo "  MISSING: $b"; exit 1
+            fi
+          done
+
+      - name: Can PowerShell's .deb be verified, and what is eza's hash?
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -u
+          CURL="curl -fsSL --connect-timeout 20 --max-time 300"
+          case "$ARCH" in amd64) GNU=x86_64 ;; arm64) GNU=aarch64 ;; esac
+
+          echo "=== PowerShell: does hashes.sha256 cover the .deb we install? ==="
+          # The hook installs the .deb, not the tarball. The release publishes
+          # hashes.sha256; whether it has an entry for the .deb decides whether
+          # the install can be made to fail closed like the others.
+          pv=$($CURL https://api.github.com/repos/PowerShell/PowerShell/releases/latest 2>/dev/null \
+               | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+          pv=${pv:-v7.7.0}; pn=${pv#v}
+          deb="powershell_${pn}-1.deb_${ARCH}.deb"
+          echo "  release $pv, looking for: $deb"
+          if $CURL "https://github.com/PowerShell/PowerShell/releases/download/${pv}/hashes.sha256" -o /tmp/ps.sums; then
+            echo "  hashes.sha256 fetched ($(wc -l < /tmp/ps.sums) lines)"
+            if grep -qE "[[:space:]]\*?${deb}\$" /tmp/ps.sums; then
+              echo "  >> COVERED: $(grep -E "[[:space:]]\*?${deb}\$" /tmp/ps.sums)"
+            else
+              echo "  >> NOT COVERED — entries that mention deb:"
+              grep -i 'deb' /tmp/ps.sums | sed 's/^/     /' || echo "     (none)"
+            fi
+          else
+            echo "  hashes.sha256 could not be fetched"
+          fi
+
+          echo
+          echo "=== eza: upstream publishes no checksum, so compute one to pin ==="
+          ev=$($CURL https://api.github.com/repos/eza-community/eza/releases/latest 2>/dev/null \
+               | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE 'v[0-9.]+' | head -1)
+          ev=${ev:-v0.23.5}
+          ea="eza_${GNU}-unknown-linux-gnu.tar.gz"
+          if $CURL "https://github.com/eza-community/eza/releases/download/${ev}/${ea}" -o /tmp/eza.tgz; then
+            echo "  eza $ev $ea"
+            echo "  >> sha256 $(sha256sum /tmp/eza.tgz | awk '{print $1}')"
+          else
+            echo "  could not download eza $ev $ea"
+          fi

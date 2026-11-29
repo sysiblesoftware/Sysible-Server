@@ -118,6 +118,23 @@ PROVIDES = {
     "yq": "yq", "socat": "socat", "git-lfs": "git-lfs",
     "shellcheck": "shellcheck", "rclone": "rclone", "wg": "wireguard-tools",
     "kubeadm": "kubeadm", "crictl": "cri-tools",
+    # Tier B: each is fetched by name in the vendor hook's table.
+    "stern": "stern",
+    "kustomize": "kustomize",
+    "argocd": "argocd",
+    "flux": "flux",
+    "gitleaks": "gitleaks",
+    "terragrunt": "terragrunt",
+    "tflint": "tflint",
+    "k6": "k6",
+    "dive": "dive",
+    "act": "act",
+    "trivy": "trivy",
+    "syft": "syft",
+    "kubectx": "kubectx",
+    "kubens": "kubens",
+    "uv": "uv",
+    "uvx": "uv",
 }
 
 

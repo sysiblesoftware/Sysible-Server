@@ -234,7 +234,10 @@ for _t in docker kubectl helm k9s tofu ansible ansible-playbook podman \
           sops eza pwsh \
           az gcloud virsh qemu-img age gh \
           yq socat git-lfs shellcheck rclone wg \
-          kubeadm crictl; do
+          kubeadm crictl \
+          stern kustomize argocd flux gitleaks terragrunt \
+          tflint k6 dive act trivy syft \
+          kubectx kubens uv uvx; do
     command -v "$_t" >/dev/null 2>&1 \
         || fail "$_t is NOT in the image, but the product pages list it as included"
 done
