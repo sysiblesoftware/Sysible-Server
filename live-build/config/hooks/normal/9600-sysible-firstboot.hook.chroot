@@ -64,7 +64,18 @@ echo "sysible-firstboot: enabled first-boot install of installer-selected apps"
 # so it cannot land in multi-user.target.wants, where a oneshot would hold the
 # target open until every download finished.
 chmod 0755 /usr/lib/sysible/install-vendor-tools 2>/dev/null || true
-systemctl enable sysible-vendor-refresh.timer 2>/dev/null || true
+# WITH A FALLBACK, unlike the four enables above. Those all target
+# multi-user.target.wants, which exists in the chroot and which systemctl has
+# demonstrably populated on every successful build. This one targets
+# timers.target.wants, a directory nothing else here touches, and the assertion
+# below turns any difference in behaviour into a FATAL twenty-eight minutes into
+# the build. Writing the symlink by hand if systemctl declines costs three lines
+# and removes that entirely. The Workstation edition already does this.
+systemctl enable sysible-vendor-refresh.timer 2>/dev/null || {
+    mkdir -p /etc/systemd/system/timers.target.wants
+    ln -sf /usr/lib/systemd/system/sysible-vendor-refresh.timer \
+        /etc/systemd/system/timers.target.wants/sysible-vendor-refresh.timer
+}
 echo "sysible-firstboot: enabled the vendor-binary refresh timer"
 
 # --- verify the EFFECT of this hook's own enables ---------------------------
