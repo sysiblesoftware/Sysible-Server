@@ -32,3 +32,24 @@ your own — the rule above still applies.
 
 Tests and docs that cannot reach the ISO are the one exception, and only if you have checked
 that they cannot. When unsure, treat it as code and wait.
+
+## ✅ "Done" means VERIFIED, not just committed — HARD RULE
+Before triggering a build, re-check whatever was changed **last**, and above all anything
+**ported between the two editions**. A clean `git status` is not evidence that the work is
+right — it only says nothing is unsaved.
+
+This is not hypothetical. A Workstation ISO was cut and failed 21 minutes in because the
+Kubernetes port had been done by **copying Sysible Server's hooks over the Workstation's**.
+That destroyed 448 lines of checks unique to that edition (the GNOME theme and greeter
+branding, the shell extensions, the Calamares polkit rule, the live-installer sudo
+fallback, the avatar unit, the arm64 bootloader split), and it deleted the VSCodium install
+while leaving `codium` in the verify loop — an image demanding a program nothing installs.
+The whole test suite passed on that tree, because nothing compared a hook to the edition it
+belongs to. The build was triggered anyway, because everything was committed and pushed.
+
+**The editions are NOT interchangeable, and neither are their commit messages.** Never port
+a change between them by copying a file over the other. Apply the change to each file in
+place, then diff the two and account for every difference that remains. Write each
+repository its own commit message describing what happened *in that repository* — reusing
+one across both put a message about restoring the Workstation's hook into Server's history,
+where nothing of the sort had happened.
