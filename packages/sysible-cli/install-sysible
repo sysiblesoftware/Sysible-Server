@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: a7110c70ab77962d3b3a3b12f069cf6bba8410d763b88f729d7428a5aeeb2ff4
+# sync-sha256: 49112632e8273d457a18c525927a676b383cdd163f96118cba03513d3524b2c5
 # install-sysible — install the Sysible CE stack on this machine, on demand.
 # Nothing about the platform is baked into the ISO except this helper, so a fresh
 # install runs no Sysible services and opens no ports until you choose to install
@@ -414,7 +414,7 @@ if _everything_is_local; then
 else
 say "== checking the internet connection =="
 _online || {
-  _tell "$OFFLINE_TITLE" "This installer downloads the Sysible source from GitHub and the\ncontainer base images from Docker Hub, so it needs both.\n\n$OFFLINE_HOST could not be reached — $OFFLINE_WHY.\n\nIf the rest of the network works, this is usually DNS. Check it with:\n  getent hosts $OFFLINE_HOST\n\nIf Docker resolves differently from the host (common behind a NAT\ngateway), restart it once the network is up:\n  sudo systemctl restart docker\n\nThen run this again:  sudo install-sysible\n\nIf this host uses a registry mirror, or already has the base images,\nskip the registry check with:\n  sudo SYSIBLE_SKIP_REGISTRY_CHECK=1 install-sysible\n\nNothing has been installed."
+  _tell "$OFFLINE_TITLE" "This installer downloads the Sysible source from GitHub and the\ncontainer base images from Docker Hub, so it needs both.\n\n$OFFLINE_HOST could not be reached — $OFFLINE_WHY.\n\nIf the rest of the network works, this is usually DNS. Check it with:\n  getent hosts $OFFLINE_HOST\n\nIf that PRINTS AN ADDRESS, the host's resolver is working and the\nbuilder's may still not be. They are not the same resolver: the\nhost's follows a CNAME into a second lookup, and the builder's\nreads an answer carrying no address as \"no such host\". Ask the\nbuilder itself:\n  echo FROM python:3.12-slim | docker buildx build --no-cache -\n\nRestarting Docker does not help. That is measured, not assumed: on\na host with this exact failure the identical build failed again\nimmediately afterwards.\n\nThen run this again:  sudo install-sysible\n\nIf this host uses a registry mirror, or already has the base images,\nskip the registry check with:\n  sudo SYSIBLE_SKIP_REGISTRY_CHECK=1 install-sysible\n\nNothing has been installed."
   exit 1; }
 say "  online."
 fi

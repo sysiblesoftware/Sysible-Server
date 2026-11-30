@@ -232,8 +232,18 @@ class TestBothHostsItNeedsAreChecked:
         assert "Docker Hub" in out, "it does not say which host is unreachable"
         assert "auth.docker.io" in out, "it does not name the host to test"
         assert "getent hosts" in out, "it does not say how to check DNS"
-        assert "restart docker" in out, \
-            "it does not mention the usual cause -- Docker resolving differently"
+        # The advice this used to require is gone, and its absence is now the
+        # thing being asserted. It said to restart docker, "the usual cause
+        # being Docker resolving differently from the host". The first half of
+        # that is right and the remedy was wrong: on a host showing this exact
+        # failure the identical build failed again immediately after
+        # `systemctl restart docker`, with 8.8.8.8 in resolv.conf and nine
+        # hours of uptime behind it. Nothing is cached that a restart clears.
+        assert "systemctl restart docker" not in out, (
+            "it still sends the operator to restart docker, which was measured "
+            "on the failing host and changed nothing")
+        assert "buildx build" in out, \
+            "it does not give the operator a way to ask the builder's own resolver"
 
     def test_being_offline_still_reads_as_offline(self, installer):
         """The registry case must not swallow the plain no-network wording."""
