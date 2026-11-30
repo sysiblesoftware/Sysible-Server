@@ -182,11 +182,34 @@ esac
 # the tools during installation and not have to do an apt update apt upgrade
 # later. Windows and ubuntu do this."
 #
-# It cannot be done HERE, during the install: the only apt source d-i has is
-# the ISO's own pool, which holds exactly the packages being installed, so
-# there is nothing to upgrade from. preseed.cfg points the INSTALLED system at
-# deb.debian.org plus security and updates; this question records whether to
-# use them on the first networked boot, before the login prompt.
+# IT IS DONE DURING THE INSTALL, which is what was asked for and what Ubuntu and
+# Raspbian do. This comment used to say the opposite -- that d-i's only apt
+# source is the ISO pool so there is nothing to upgrade from -- and that is false
+# for this ISO. It is the reason the feature became "record a preference and
+# upgrade on the first boot" instead of the thing that was asked for.
+#
+# preseed.cfg configures a real mirror for the INSTALL, not only for the
+# installed system:
+#
+#   apt-setup/use_mirror true, mirror/http/hostname deb.debian.org,
+#   apt-setup/services-select  security, updates
+#
+# So the standard d-i knob works and nothing was setting it: pkgsel/upgrade is
+# absent from the entire preseed. Yes sets it to full-upgrade below, and the
+# installer upgrades everything after the base system against that mirror,
+# before the machine ever boots. No sets it to none explicitly rather than
+# leaving d-i's built-in default to decide for the operator.
+#
+# Setting it HERE works because this runs early in d-i's startup chain and pkgsel
+# runs much later, so the value is simply preseeded by the time pkgsel reads it --
+# the same path a preseed file takes.
+#
+# THE FIRST-BOOT HANDSHAKE IS LEFT ALONE, deliberately. updates.wanted is still
+# written, so refresh-system still runs on the first networked boot: its apt half
+# is a fast no-op after a fresh full-upgrade, and it is also what requests the
+# VENDOR tool refresh -- refresh-system gates its whole run on that one file.
+# Dropping it to avoid a redundant apt run would have silently stopped the vendor
+# binaries being refreshed, which is a far worse trade.
 #
 # Same shape and the same guards as the two questions above -- a boolean this
 # time, so $RET is "true" or "false".
@@ -228,8 +251,14 @@ _log "updates: answer=[${RET:-}]"
 if [ "$_updates_shown" = yes ] && [ "${RET:-}" = true ]; then
   rm -f /tmp/sysible-updates.notasked 2>/dev/null || true
   printf 'yes\n' > /tmp/sysible-updates.wanted 2>/dev/null || true
-  _log "updates: recorded yes"
+  # Upgrade DURING the install, against the mirror preseed.cfg already sets up.
+  db_set pkgsel/upgrade full-upgrade 2>>"$ASKLOG" || _log "updates: db_set pkgsel/upgrade failed"
+  db_fset pkgsel/upgrade seen true 2>/dev/null || true
+  _log "updates: recorded yes; pkgsel/upgrade=full-upgrade for this install"
 elif [ "$_updates_shown" = yes ]; then
+  # Declined, and d-i is told so rather than left to apply its own default.
+  db_set pkgsel/upgrade none 2>>"$ASKLOG" || _log "updates: db_set pkgsel/upgrade failed"
+  db_fset pkgsel/upgrade seen true 2>/dev/null || true
   # Asked, and declined. A deliberate answer, so no marker and no request file.
   rm -f /tmp/sysible-updates.wanted /tmp/sysible-updates.notasked 2>/dev/null || true
   _log "updates: asked and DECLINED (answer=[${RET:-}]) — nothing recorded, by choice"
