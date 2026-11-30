@@ -390,4 +390,30 @@ echo "sysible-verify: OK — all four first-boot unit files and workers shipped,
 
 echo "sysible-verify: OK — kubectl, helm, k9s, tofu, compose and the SLOP prerequisites are all present."
 
+# N) THE RESOLVER FIX MUST BE ABLE TO FIRE, which is a different claim from "the
+# file is in the image". The exit hook detects a nameserver that mishandles
+# EDNS0 -- the fault that made every Go tool on the box (docker build, kubectl,
+# helm, tofu) report "no such host" on a VMware Fusion NAT network while ping
+# and curl were perfectly fine. The hook decides with `dig`, and it FAILS OPEN:
+# no dig, no verdict, no reordering, no message. So an image that shipped the
+# hook without dnsutils would carry a fix that can never run and says nothing
+# about it -- green everywhere, broken on the first boot that matters.
+[ -f /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0 ] \
+    || fail "the EDNS0 resolver hook is not in the image — every Go tool breaks on a NAT network that mangles EDNS0"
+[ -x /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0 ] \
+    || fail "the EDNS0 resolver hook is not executable"
+[ -f /etc/dhcp/dhclient-enter-hooks.d/sysible-dns ] \
+    || fail "the nameserver-order hook is not in the image — a lease offering no resolver leaves the host with none"
+command -v dig >/dev/null 2>&1 \
+    || fail "dig is missing (dnsutils) — the EDNS0 hook fails open without it, so the fix would silently never fire"
+# run-parts --list, which dhclient-script selects hooks with, silently skips any
+# name outside [a-zA-Z0-9_-]. A dot added by a later rename would make the hook
+# vanish with no error anywhere, so assert the shipped names are selectable.
+for _h in /etc/dhcp/dhclient-enter-hooks.d/sysible-dns /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0; do
+    case "${_h##*/}" in
+        *[!a-zA-Z0-9_-]*) fail "$_h has a character run-parts will not select — the hook would never run" ;;
+    esac
+done
+echo "sysible-verify: OK — both DNS hooks shipped and selectable, and dig is present so the EDNS0 check can actually run."
+
 echo "sysible-verify: OK — headless image verified."

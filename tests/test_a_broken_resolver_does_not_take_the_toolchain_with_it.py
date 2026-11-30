@@ -199,3 +199,26 @@ def test_a_healthy_verdict_clears_a_stale_marker(tmp_path):
     _run(tmp_path, _dig(tmp_path, "ok"), state=state)
     assert not (state / "demoted").exists(), \
         "the login notice would keep claiming a demotion that no longer applies"
+
+
+# --- 5. the build must refuse to ship a fix that cannot fire -----------------
+
+VERIFY = ROOT / "live-build/config/hooks/normal/9500-sysible-verify.hook.chroot"
+
+
+def test_the_build_verifier_requires_the_hook():
+    """Shipping the hook and shipping a WORKING hook are different claims. This
+    one is checked in the chroot at build time, where a missing file is still
+    cheap to fix."""
+    t = VERIFY.read_text()
+    assert "dhclient-exit-hooks.d/sysible-dns-edns0" in t, \
+        "the build would happily produce an ISO without the resolver fix"
+
+
+def test_the_build_verifier_requires_dig():
+    """The hook FAILS OPEN without dig: no verdict, no reordering, no message.
+    An image with the hook and without dnsutils carries a fix that can never run
+    and says nothing about it."""
+    t = VERIFY.read_text()
+    assert re.search(r"command -v dig\b", t), \
+        "nothing at build time checks that the hook's only tool is present"
