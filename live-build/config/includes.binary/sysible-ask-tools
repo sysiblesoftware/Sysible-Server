@@ -40,9 +40,48 @@ fi
 # late_command copies this into the installed system.
 ASKLOG=/tmp/sysible-ask.log
 _log() { printf '%s\n' "$*" >> "$ASKLOG" 2>/dev/null || true; }
+
+# WHAT db_input's EXIT STATUS ACTUALLY MEANS. This existed only as the string
+# "(30 = skipped by debconf, never displayed)" pasted after whatever number came
+# back -- so an install that returned 10 was told, in its own log and in the
+# marker shown at login, that it was 30. The two have completely different causes
+# and completely different fixes, and being told the wrong one cost a day of
+# chasing the frontend when the templates were the thing to look at.
+#
+# The values below are measured, not recalled -- each one reproduced against a
+# real debconf with a pty, against this script's own three questions:
+#   0  shown, answered, $RET is the operator's choice
+#   10 the template is not registered: debconf-loadtemplate did not run or failed.
+#      db_get then returns non-zero AND sets $RET to the error text itself
+#      ("10 sysible/updates doesn't exist"), which is why every db_get here is
+#      guarded with `|| RET=`.
+#   30 debconf chose not to display it: a noninteractive frontend, or the question
+#      is marked seen and was not cleared. Verified that `db_fset <q> seen false`
+#      genuinely re-asks a seen question, so seen alone is not a dead end.
+# Anything else is unexpected and says so rather than being labelled.
+_rc_meaning() {
+  case "${1:-}" in
+    0)  printf 'shown' ;;
+    10) printf 'TEMPLATE NOT REGISTERED -- debconf has no sysible/* templates, so there was nothing to display' ;;
+    30) printf 'SKIPPED BY DEBCONF -- noninteractive frontend, or the question is marked seen' ;;
+    '') printf 'no exit status recorded' ;;
+    *)  printf 'UNEXPECTED db_input status -- not one of 0/10/30' ;;
+  esac
+}
 _log "=== sysible-ask-tools: $(date -u 2>/dev/null || echo '?') ==="
 _log "running from: $0"
-_log "frontend=${DEBIAN_FRONTEND:-<unset>} priority=${DEBIAN_PRIORITY:-<unset>}"
+# THE ENV VARS ARE NOT THE FRONTEND. Inside d-i, DEBIAN_FRONTEND and
+# DEBIAN_PRIORITY are normally unset -- the frontend and priority in force live in
+# debconf's own database as debconf/frontend and debconf/priority, which S60frontend
+# sets from the boot entry. Logging only the env vars printed "frontend=<unset>",
+# which reads as "noninteractive" and is not what it means. Record both, labelled.
+_dc_frontend=
+db_get debconf/frontend 2>/dev/null && _dc_frontend="${RET:-}"
+_dc_priority=
+db_get debconf/priority 2>/dev/null && _dc_priority="${RET:-}"
+RET=
+_log "env:     DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-<unset>} DEBIAN_PRIORITY=${DEBIAN_PRIORITY:-<unset>}"
+_log "debconf: frontend=${_dc_frontend:-<unset>} priority=${_dc_priority:-<unset>}"
 
 # WHERE THE TEMPLATES ARE. The initrd root first, for the same reason the
 # preseed runs us from there: at early_command time no media is mounted yet, so
@@ -51,18 +90,24 @@ _log "frontend=${DEBIAN_FRONTEND:-<unset>} priority=${DEBIAN_PRIORITY:-<unset>}"
 # "the question was never asked". /cdrom and /hd-media remain for an hd-media
 # install, where the ISO root copy is what exists.
 _found_templates=
+_templates_note='no template path was checked'
 for T in /sysible-tools.templates /cdrom/sysible-tools.templates /hd-media/sysible-tools.templates; do
   if [ -f "$T" ]; then
     _found_templates="$T"
     if debconf-loadtemplate sysible "$T" 2>>"$ASKLOG"; then
+      _templates_note="loaded $T"
       _log "templates: loaded $T"
     else
+      _templates_note="FAILED to load $T"
       _log "templates: FAILED to load $T -- db_input will have nothing to show"
     fi
     break
   fi
 done
-[ -n "$_found_templates" ] || _log "templates: NONE of the three paths exist -- no question can be shown"
+if [ -z "$_found_templates" ]; then
+  _templates_note='NONE of the three paths exist'
+  _log "templates: NONE of the three paths exist -- no question can be shown"
+fi
 
 # critical priority so the question is shown even on an otherwise high-priority /
 # mostly-preseeded install. If the template failed to load, db_input just no-ops.
@@ -79,7 +124,7 @@ db_input critical sysible/tools 2>>"$ASKLOG"; _rc=$?
 _tools_shown=yes
 if [ "$_rc" != 0 ]; then
   _tools_shown=no
-  _log "tools: db_input returned $_rc (30 = skipped, NOT shown)"
+  _log "tools: db_input returned $_rc -- $(_rc_meaning "$_rc"); NOT shown"
 fi
 db_go 2>>"$ASKLOG" || _log "tools: db_go returned non-zero"
 
@@ -96,6 +141,27 @@ else
 fi
 
 # --- and which Sysible apps to set up ---------------------------------------
+# WHY THE APPS TEMPLATE USES Choices-C, and why that note lives HERE.
+#
+# Choices-C carries the ids the rest of the system uses; Choices carries what the
+# operator reads. db_get returns the C value, so the full product names can say
+# what the software IS without changing a single thing downstream. cdebconf in
+# this build does implement Choices-C -- confirmed in its template parser, which
+# maps a `Choices-C:` line onto the template's `indices` field -- and d-i's own
+# anna, localechooser and console-setup-udeb templates use it. NO COMMAS inside a
+# choice: the list is comma-separated and an unescaped comma silently splits one
+# entry into two.
+#
+# This paragraph used to sit INSIDE the sysible/apps stanza of
+# sysible-tools.templates as six `#` lines. A debconf templates file is RFC822 and
+# has NO comment syntax, so those lines were not comments -- they were malformed
+# header lines in the middle of a stanza. cdebconf happens to survive them (its
+# parser is an if/else chain over known field prefixes and silently drops anything
+# that matches none), which is the only reason the file ever worked. Debian's perl
+# debconf does NOT survive them: loading that exact file registers sysible/tools
+# and then nothing -- sysible/apps and sysible/updates do not exist afterwards.
+# Nothing on the installed system loads this file today, so that was latent rather
+# than live, but it was an invalid file kept alive by one parser's leniency.
 # Asked for as "on install it should ask to install slop". The apps were only
 # ever installed by running `install-sysible` AFTER the install finished -- and
 # on a headless server nothing says that exists. Same shape as the tools
@@ -115,7 +181,7 @@ db_input critical sysible/apps 2>>"$ASKLOG"; _rc=$?
 _apps_shown=yes
 if [ "$_rc" != 0 ]; then
   _apps_shown=no
-  _log "apps: db_input returned $_rc (30 = skipped, NOT shown)"
+  _log "apps: db_input returned $_rc -- $(_rc_meaning "$_rc"); NOT shown"
 fi
 db_go 2>>"$ASKLOG" || _log "apps: db_go returned non-zero"
 
@@ -218,7 +284,7 @@ db_input critical sysible/updates 2>>"$ASKLOG"; _rc=$?
 _updates_shown=yes
 if [ "$_rc" != 0 ]; then
   _updates_shown=no
-  _log "updates: db_input returned $_rc (30 = skipped, NOT shown)"
+  _log "updates: db_input returned $_rc -- $(_rc_meaning "$_rc"); NOT shown"
 fi
 db_go 2>>"$ASKLOG" || _log "updates: db_go returned non-zero"
 
@@ -263,13 +329,23 @@ elif [ "$_updates_shown" = yes ]; then
   rm -f /tmp/sysible-updates.wanted /tmp/sysible-updates.notasked 2>/dev/null || true
   _log "updates: asked and DECLINED (answer=[${RET:-}]) — nothing recorded, by choice"
 else
-  # Never shown. debconf returns 30 when it skips a question, and db_get then
-  # hands back the template default -- which for this one is `true`, so treating
-  # it as consent would upgrade every package on a machine nobody asked.
+  # Never shown, and db_get hands back the template default -- which for this one
+  # is `true`, so treating it as consent would upgrade every package on a machine
+  # nobody asked.
+  #
+  # THE MARKER NAMES THE ACTUAL CAUSE. It used to state "(30 = skipped by debconf,
+  # never displayed)" whatever the status really was, so an rc=10 install -- a
+  # missing template, a different bug with a different fix -- reported itself as a
+  # frontend problem. sysible-hint prints this line verbatim at login, so it is
+  # the one place the cause is ever stated to the operator: it carries the status,
+  # what that status means, where the templates came from, and the frontend in
+  # force, which together identify the cause without a second install.
   rm -f /tmp/sysible-updates.wanted 2>/dev/null || true
-  printf 'db_input returned %s (30 = skipped by debconf, never displayed)\n' \
-    "${_rc:-unknown}" > /tmp/sysible-updates.notasked 2>/dev/null || true
-  _log "updates: NOT SHOWN (db_input=${_rc:-unknown}) — marker written for login"
+  printf 'db_input status %s: %s | templates: %s | frontend: %s priority: %s\n' \
+    "${_rc:-unknown}" "$(_rc_meaning "${_rc:-}")" "${_templates_note:-unknown}" \
+    "${_dc_frontend:-<unset>}" "${_dc_priority:-<unset>}" \
+    > /tmp/sysible-updates.notasked 2>/dev/null || true
+  _log "updates: NOT SHOWN (db_input=${_rc:-unknown} -- $(_rc_meaning "${_rc:-}")); marker written for login"
 fi
 
 exit 0

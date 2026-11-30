@@ -255,6 +255,37 @@ export SYSIBLE_ASK_TEMPLATES="$PWD/config/includes.binary/sysible-tools.template
 # of the move off preseed/early_command (S33 of the startup chain, before any
 # frontend exists, which is why the question was always drawn in newt).
 export SYSIBLE_ASK_HOOK="$PWD/config/includes.binary/sysible-ask-hook"
+
+# ALL FOUR OF THOSE MUST EXIST, and the templates file must be loadable. Hook
+# 9400 copies whichever of them it finds and carries on if one is absent, by
+# design -- an optional question must not fail an install. The cost is that a
+# renamed or deleted file produces an ISO whose question cannot be asked, and
+# the only sign is one line of build output nobody reads.
+#
+# A templates file is RFC822: a field line, a continuation line starting with
+# whitespace, or a blank line ending the stanza. There is NO comment syntax. Six
+# `#` lines had been sitting inside the sysible/apps stanza as if there were.
+# cdebconf tolerates them -- its parser is an if/else chain over known field
+# prefixes and drops anything matching none -- so the ISO worked and the file was
+# invalid. Debian's perl debconf does not tolerate them: handed that exact file it
+# registers sysible/tools and nothing after it, and db_get returns 10 for the
+# rest. The file was one parser away from silently losing two questions, so it is
+# checked here rather than trusted.
+for _f in "$SYSIBLE_PRESEED" "$SYSIBLE_ASK_TOOLS" "$SYSIBLE_ASK_TEMPLATES" "$SYSIBLE_ASK_HOOK"; do
+    [ -f "$_f" ] || { echo "ERROR: installer input missing: $_f" >&2; exit 1; }
+done
+awk '
+    /^[[:space:]]/  { next }                      # continuation line
+    /^$/            { next }                      # end of stanza
+    /^[A-Za-z][A-Za-z0-9-]*:/ { next }            # field line
+    { printf "  line %d: %s\n", NR, $0; bad++ }
+    END { if (bad) exit 1 }
+' "$SYSIBLE_ASK_TEMPLATES" || {
+    echo "ERROR: $SYSIBLE_ASK_TEMPLATES is not a valid debconf templates file." >&2
+    echo "       The lines above are neither a field, a continuation, nor blank." >&2
+    echo "       RFC822 has no comment syntax -- put the explanation in" >&2
+    echo "       sysible-ask-tools, which is a shell script." >&2
+    exit 1; }
 # Stage the build, so the chroot can be given a CA store in between debootstrap
 # and the first apt update. `lb build` is precisely `lb bootstrap; lb chroot; lb
 # binary; lb source`, and each stage guards itself with a stamp under .build/ --

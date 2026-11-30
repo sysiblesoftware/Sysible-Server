@@ -17,12 +17,6 @@ Description: Optional software to install
 
 Template: sysible/apps
 Type: multiselect
-# Choices-C carries the ids the rest of the system uses; Choices carries what the
-# operator reads. db_get returns the C value, so the full product names below can
-# say what the software IS without changing a single thing downstream. cdebconf in
-# this build implements Choices-C (libdebconf.so) and d-i's own anna, localechooser
-# and console-setup-udeb templates use it. NO COMMAS inside a choice: the list is
-# comma-separated and an unescaped comma silently splits one entry into two.
 Choices-C: slop, controller, slep, connect
 Choices: Sysible Linux Operations Platform (SLOP) - one front door for all three, Sysible Controller - fleet console, Sysible Linux Engineering Platform (SLEP) - infrastructure automation, Sysible Connect - terminal in the browser
 Default: slop

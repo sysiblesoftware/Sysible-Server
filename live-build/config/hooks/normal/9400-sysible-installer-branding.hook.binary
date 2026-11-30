@@ -122,7 +122,7 @@ echo "sysible-installer: preseed='${PRESEED:-<unset>}' ask-tools='${ASK_TOOLS:-<
 echo "sysible-installer: installer trees found:"
 find . -maxdepth 3 -type d -name 'install*' 2>/dev/null | sed 's/^/    /' || true
 
-patched=0; preseeded=0; branded=0; paletted=0; worded=0; hooked=0
+patched=0; preseeded=0; branded=0; paletted=0; worded=0; hooked=0; templated=0
 # BY PATH, not by content — a text-mode installer initrd carries no graphics.
 for initrd in $(find . -type f -path '*install*' -name 'initrd*.gz' 2>/dev/null); do
     gzip -t "$initrd" 2>/dev/null || continue
@@ -130,6 +130,7 @@ for initrd in $(find . -type f -path '*install*' -name 'initrd*.gz' 2>/dev/null)
     gzip -dc "$initrd" 2>/dev/null | ( cd "$work" && cpio -idm --quiet 2>/dev/null ) || { rm -rf "$work"; continue; }
 
     did_preseed=no; did_brand=no; did_palette=no; did_ask=no; did_words=no; did_hook=no
+    did_templates=no
 
     # 1) preseed at the initrd root — auto-loaded by d-i, no boot argument.
     if [ -n "$PRESEED" ] && [ -f "$PRESEED" ]; then
@@ -161,9 +162,14 @@ for initrd in $(find . -type f -path '*install*' -name 'initrd*.gz' 2>/dev/null)
             && chmod 0755 "$work/lib/debian-installer.d/S66sysible-ask" \
             && { did_hook=yes; hooked=$((hooked + 1)); }
     fi
+    # 1b-iii) and the TEMPLATES the asker loads. Without this file every db_input
+    #         returns 10 and displays nothing, which from the operator's seat is
+    #         identical to never being asked -- and was reported that way twice.
+    #         Counted, so a build that produces an unaskable question says so.
     if [ -n "$ASK_TEMPLATES" ] && [ -f "$ASK_TEMPLATES" ]; then
         cp -f "$ASK_TEMPLATES" "$work/sysible-tools.templates" \
-            && chmod 0644 "$work/sysible-tools.templates"
+            && chmod 0644 "$work/sysible-tools.templates" \
+            && { did_templates=yes; templated=$((templated + 1)); }
     fi
 
     # 1c) The installer's OWN WORDS. d-i reads its visible text from the
@@ -228,7 +234,7 @@ for initrd in $(find . -type f -path '*install*' -name 'initrd*.gz' 2>/dev/null)
     ( cd "$work" && find . | cpio -o -H newc --quiet 2>/dev/null | gzip -9 ) > "$initrd.new" \
         && mv -f "$initrd.new" "$initrd"
     rm -rf "$work"
-    echo "sysible-installer: patched $initrd (preseed=$did_preseed ask-tools=$did_ask ask-hook=$did_hook branding=$did_brand palette=$did_palette words=$did_words)"
+    echo "sysible-installer: patched $initrd (preseed=$did_preseed ask-tools=$did_ask ask-hook=$did_hook templates=$did_templates branding=$did_brand palette=$did_palette words=$did_words)"
     patched=$((patched + 1))
 done
 echo "sysible-installer: $patched installer initrd(s): $preseeded preseeded, $branded branded, $paletted palette(s), $worded reworded, $hooked ask-hook(s)."
@@ -237,6 +243,10 @@ echo "sysible-installer: $patched installer initrd(s): $preseeded preseeded, $br
 # An initrd with the asker but no S66 hook asks NOTHING: early_command no longer
 # calls it, and nothing else does. That is silent, so say it loudly here.
 [ "$hooked" = 0 ] && echo "sysible-installer: WARNING — no initrd got S66sysible-ask; the optional-software question will NOT be asked." >&2
+# The asker without its templates asks nothing either: db_input returns 10 for a
+# question that has no template, displays nothing, and db_get then hands back a
+# default that must not be mistaken for an answer.
+[ "$templated" = 0 ] && echo "sysible-installer: WARNING — no initrd got sysible-tools.templates; every question will return 10 and display NOTHING." >&2
 
 # 3) Make install/gtk/* real wherever the menu may point at it.
 for d in $(find . -maxdepth 3 -type d -name 'install*' 2>/dev/null); do
