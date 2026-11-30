@@ -39,7 +39,18 @@ echo "== Sysible: installing vendor tools (binaries with no apt repo) =="
 
 # All network fetches use bounded timeouts + retries so a stalled connection
 # fails fast (and retries) instead of hanging the caller indefinitely.
-CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 3"
+# --retry-all-errors, and it is the difference between a build and a wasted half
+# hour. Plain --retry covers timeouts, connection failures and 5xx/429 only; a
+# 403 -- which is how GitHub's unauthenticated asset rate-limiting often arrives
+# -- is not retried at all, and -f turns it straight into the fail-closed path
+# below. ISO run #123 died twenty minutes in on exactly that: kustomize's
+# checksums.txt was called unfetchable, and the same URL answered 200 on the
+# next attempt from another host. Twenty-odd GitHub downloads per build, each one
+# able to end it, is a coin flip dressed as a release process.
+#
+# Fail-closed on a checksum stays: an artefact whose hash cannot be confirmed is
+# still never installed. This only decides how hard we try before concluding that.
+CURL="curl -fsSL --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 5 --retry-all-errors"
 
 # Verify a downloaded artifact against the checksum its upstream publishes for
 # that exact release, and FAIL CLOSED. A mismatch always aborts the build (the
