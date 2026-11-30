@@ -34,6 +34,13 @@ SHARED = [
     "packages/sysible-cli/install-sysible-controller",
     "live-build/config/includes.chroot/usr/local/bin/sysible-hint",
     "live-build/config/includes.chroot/usr/local/bin/sysible-release-check",
+    # Both DNS hooks. They are byte-identical in the two editions and were
+    # unguarded, which is the drift this mechanism exists to stop: the enter
+    # hook decides the resolver ORDER and the exit hook decides when that order
+    # is overridden, so a fix landing in one edition alone would leave the other
+    # resolving differently for reasons nobody could see from either tree.
+    "live-build/config/includes.chroot/etc/dhcp/dhclient-enter-hooks.d/sysible-dns",
+    "live-build/config/includes.chroot/etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0",
 ]
 
 

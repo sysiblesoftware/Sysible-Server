@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: b1b9c18a3a94dd38fff98ee8c1a041194446045042c291a5b2ab346560f59621
+# sync-sha256: 17b06ad0cd639e7537139f1a2973aa42e66806409bcb5952db670c17f8cc4995
 # sysible-hint — one line, at login, about the Sysible software on this machine.
 #
 # Two things an operator otherwise has to already know:
@@ -24,6 +24,7 @@ set -eu
 SRC_DIR="${SYSIBLE_SRC_DIR:-/opt/sysible-src}"
 STATE="${SYSIBLE_STATE_DIR:-/var/lib/sysible}/update-state"
 ETC="${SYSIBLE_ETC_DIR:-/etc/sysible}"
+DNS_STATE="${SYSIBLE_DNS_STATE:-/run/sysible-dns}"
 
 [ -f "$ETC/no-hints" ] && exit 0
 [ -n "${HOME:-}" ] && [ -f "$HOME/.sysible-no-hints" ] && exit 0
@@ -69,6 +70,35 @@ if [ -s "$ETC/apps-failed" ] && ! _installed; then
   printf '  Chosen: %s%s%s — it gave up after several tries.\n' "$B" "$(tr -d ' \n' < "$ETC/apps-failed")" "$R"
   printf '  Why:          %s/var/log/sysible-apps-firstboot.log%s\n' "$B" "$R"
   printf '  Try again:    %ssudo install-sysible%s\n\n' "$B" "$R"
+  exit 0
+fi
+
+# WE CHANGED THIS MACHINE'S RESOLVER ORDER, so it has to say so.
+#
+# /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0 moves a nameserver behind a
+# public one when it answers correctly WITHOUT EDNS0 and not WITH it. Go's
+# resolver sends EDNS0 unconditionally and reads such an answer as "no such
+# host", so on that network docker build, kubectl, helm, tofu and the rest
+# resolve nothing while ping and curl are perfectly fine -- which is exactly
+# how it hid for an afternoon.
+#
+# The cost is that names served only by that resolver, LAN or VPN ones, stop
+# resolving. Somebody who hits that must be able to find the reason here rather
+# than work it out, so this says what was moved, why, and how to put it back
+# along with what putting it back costs.
+#
+# Ranked below the apps notices and above the update one: apps that never
+# installed is the more urgent thing to say, but a name that stopped resolving
+# today beats packages being as the ISO shipped them.
+if [ -s "$DNS_STATE/demoted" ]; then
+  printf '\n%s%sA nameserver on this network mishandles EDNS0, so Sysible put a public one first.%s\n' "$B" "$G" "$R"
+  printf '  Moved behind it: %s%s%s\n' "$B" "$(tr -d '\n' < "$DNS_STATE/demoted")" "$R"
+  printf '  Why:  it answers without EDNS0 and not with it, and every Go-based\n'
+  printf '        tool here (docker build, kubectl, helm, tofu) always sends it.\n'
+  printf '  Cost: names only that server knows -- LAN or VPN -- may not resolve.\n'
+  printf '  Keep it first instead: %ssudo rm /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0%s\n' "$B" "$R"
+  printf '        then reboot. Go-based tools will stop resolving anything.\n'
+  printf '  What happened: %sjournalctl -t sysible-dns%s\n\n' "$B" "$R"
   exit 0
 fi
 

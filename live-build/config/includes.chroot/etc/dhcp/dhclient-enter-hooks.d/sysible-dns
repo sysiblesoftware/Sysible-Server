@@ -1,4 +1,5 @@
 #!/bin/sh
+# sync-sha256: 7709430ac3e43a252ebe02220bffcc7d5efae1076cda89e36d27329d4a0c14b1
 # Add 8.8.8.8 as a LAST-RESORT resolver behind whatever DHCP hands out.
 #
 # WHY NOT /etc/resolv.conf. Editing that file by hand does not survive: dhclient
