@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: e2c78c84945c78ed12dd3853d0bfe99360f894e1d0b39b36f53662348a79ca03
+# sync-sha256: 23daed040d236afca1af11df78698686fcb5a422c16c9962df6ef4e9f8f775cf
 # sysible-hint — one line, at login, about the Sysible software on this machine.
 #
 # Two things an operator otherwise has to already know:
@@ -119,6 +119,27 @@ if [ -s "$ETC/updates.notasked" ]; then
   printf '  Detail:    %s%s%s\n' "$B" "$(tr -d '\n' < "$ETC/updates.notasked")" "$R"
   printf '  Do it now: %ssudo sysible-refresh%s\n' "$B" "$R"
   printf '  Hide this: %ssudo rm /etc/sysible/updates.notasked%s\n\n' "$B" "$R"
+  exit 0
+fi
+
+# AND THE OTHER ANSWER TO THE SAME QUESTION. Declining used to leave nothing
+# behind, because a deliberate answer was taken to need no explaining.
+#
+# The first real Server install is what disproved that: its log records the
+# question as displayed with the answer `false`, and the operator reported not
+# having been prompted at all. The dialog is a Yes/No radio pair with No first in
+# the group, so from a keyboard it is one arrow key away -- and the machine then
+# never updates, with nothing anywhere saying why or what to do.
+#
+# Worded differently from the block above on purpose. "You answered no" and "you
+# were never asked" are different facts and the operator can act on the
+# difference; what they must not get is the same silence for both.
+if [ -s "$ETC/updates.declined" ]; then
+  printf '\n%s%sThis machine was asked whether to install updates, and the answer was no.%s\n' "$B" "$G" "$R"
+  printf '  So it has not updated, and the packages are as the ISO shipped them.\n'
+  printf '  Detail:    %s%s%s\n' "$B" "$(tr -d '\n' < "$ETC/updates.declined")" "$R"
+  printf '  Change it: %ssudo sysible-refresh%s\n' "$B" "$R"
+  printf '  Hide this: %ssudo rm /etc/sysible/updates.declined%s\n\n' "$B" "$R"
   exit 0
 fi
 

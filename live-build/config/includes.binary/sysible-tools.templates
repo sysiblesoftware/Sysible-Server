@@ -46,20 +46,24 @@ Description: Sysible software to set up on first boot
 Template: sysible/updates
 Type: boolean
 Default: true
-Description: Download and install updates on first boot?
+Description: Download and install updates during the installation?
  The image was built at a point in time, so some of what is on it is already
- behind. Answer yes and this machine runs an apt update and a full upgrade the
- first time it boots with a working network -- BEFORE you are given a login
- prompt -- so you are not handed a fresh machine and then told to update it
- yourself.
+ behind. Answer yes and the installer brings the system up to date now, before
+ this machine first boots -- the same thing Ubuntu and Raspbian offer during
+ their installs -- so you are not handed a fresh machine and then told to go and
+ update it yourself.
  .
- That covers the whole toolchain (Docker, Kubernetes, the cloud CLIs, the
- language runtimes) and every security update published since the image was
- made, plus Sysible's own packages from repo.sysible.com.
+ That is every Debian package on the image plus every security update published
+ since it was made, fetched from deb.debian.org over the network this install is
+ already using.
  .
- It needs a network and it is not quick on a slow one. The login prompt waits
- for it, for up to twenty minutes; past that the machine gives you the prompt
- anyway and tries again on the next boot.
+ Two things are not apt packages and so follow on the first boot with a working
+ network: Sysible's own packages from repo.sysible.com, and the vendor CLIs that
+ ship as single binaries (Terraform, Vault, Consul, Nomad, Packer, Boundary, the
+ AWS CLI). Those are picked up by a timer five minutes after boot and do not
+ hold up your login.
  .
- Answer no to boot straight to a prompt with exactly what the image shipped.
- You can run it yourself at any time afterwards with:  sudo sysible-refresh
+ It needs a network and it is not quick on a slow one. Answer no to install
+ exactly what the image shipped and nothing else.
+ .
+ Either way you can do all of it later, at any time, with:  sudo sysible-refresh

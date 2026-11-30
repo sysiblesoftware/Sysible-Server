@@ -83,3 +83,53 @@ def test_the_first_boot_handshake_still_happens():
     silently stop the vendor tools being refreshed."""
     assert "/tmp/sysible-updates.wanted" in _asker(), \
         "nothing requests the first-boot refresh any more, so the vendor tools never update"
+
+
+# --------------------------------------------------------------------------
+# The question has to describe what now happens, not what used to.
+#
+# pkgsel/upgrade moved the apt work INTO the install, and the question's own
+# wording was left behind: "Download and install updates on first boot?", and a
+# body promising the login prompt would wait up to twenty minutes for it. So the
+# feature was present and the text said it was not, to the one person reading it
+# at the moment they had to decide. That is its own kind of missing feature, and
+# it is roughly how "I was not prompted to install updates during the install"
+# could be true of a machine whose log shows the question answered.
+TEMPLATES = ROOT / "live-build/config/includes.binary/sysible-tools.templates"
+
+
+def _updates_stanza():
+    t = TEMPLATES.read_text()
+    s = t[t.index("Template: sysible/updates"):]
+    nxt = s.find("\nTemplate: ", 1)
+    return s if nxt == -1 else s[:nxt]
+
+
+def test_the_question_says_it_upgrades_during_the_install():
+    q = _updates_stanza().lower()
+    assert "during the install" in q, \
+        "the question still offers something other than what pkgsel/upgrade does"
+
+
+def test_the_question_does_not_promise_a_first_boot_apt_upgrade():
+    """The apt upgrade is finished before the machine boots. Saying the login
+    prompt waits for it describes a version of this that no longer exists."""
+    q = _updates_stanza().lower()
+    assert "on first boot?" not in q, "the title still says first boot"
+    assert "twenty minutes" not in q, \
+        "the login-wait promise belongs to the first-boot design that was replaced"
+
+
+def test_the_question_still_accounts_for_what_is_not_an_apt_package():
+    """The vendor CLIs and Sysible's own packages genuinely cannot be installed
+    by d-i, so the text must not claim the install covers everything."""
+    q = _updates_stanza()
+    assert "repo.sysible.com" in q
+    for tool in ("Terraform", "Vault"):
+        assert tool in q, "the single-binary tools are not mentioned: %s" % tool
+
+
+def test_the_question_names_the_distros_this_was_asked_for():
+    """Asked for as "available in raspbian, ubuntu, and other distros"."""
+    q = _updates_stanza().lower()
+    assert "ubuntu" in q and "raspbian" in q

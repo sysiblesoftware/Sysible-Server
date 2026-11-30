@@ -315,7 +315,7 @@ _log "updates: answer=[${RET:-}]"
 # was never shown leaves a marker saying so. sysible-hint reports that marker at
 # login, which turns a silent miss into something the operator is told about.
 if [ "$_updates_shown" = yes ] && [ "${RET:-}" = true ]; then
-  rm -f /tmp/sysible-updates.notasked 2>/dev/null || true
+  rm -f /tmp/sysible-updates.notasked /tmp/sysible-updates.declined 2>/dev/null || true
   printf 'yes\n' > /tmp/sysible-updates.wanted 2>/dev/null || true
   # Upgrade DURING the install, against the mirror preseed.cfg already sets up.
   db_set pkgsel/upgrade full-upgrade 2>>"$ASKLOG" || _log "updates: db_set pkgsel/upgrade failed"
@@ -325,9 +325,27 @@ elif [ "$_updates_shown" = yes ]; then
   # Declined, and d-i is told so rather than left to apply its own default.
   db_set pkgsel/upgrade none 2>>"$ASKLOG" || _log "updates: db_set pkgsel/upgrade failed"
   db_fset pkgsel/upgrade seen true 2>/dev/null || true
-  # Asked, and declined. A deliberate answer, so no marker and no request file.
   rm -f /tmp/sysible-updates.wanted /tmp/sysible-updates.notasked 2>/dev/null || true
-  _log "updates: asked and DECLINED (answer=[${RET:-}]) — nothing recorded, by choice"
+  # DECLINED IS ALSO WORTH SAYING OUT LOUD. This used to leave nothing at all --
+  # no marker, no request file, one log line -- on the reasoning that a deliberate
+  # answer needs no explaining.
+  #
+  # The first real Server install is what disproved that. The log says the question
+  # was displayed and the recorded answer was `false`; the operator reported "I was
+  # not prompted to install updates during the install". Both are true from where
+  # each of them sits. The dialog is a Yes/No radio pair with No FIRST in the group
+  # and Yes merely preselected, so from a keyboard it is one arrow key from a
+  # machine that will never update, and nothing afterwards says that happened.
+  #
+  # So the operator ends up with a machine that is not updating, no statement
+  # anywhere of why, and no route forward -- which is EXACTLY the failure the
+  # notasked marker was added to stop, on the other branch of the same question.
+  # "Asked and declined" and "never asked" need different wording, not different
+  # amounts of silence.
+  printf 'the installer asked and this machine answered no (answer=[%s], frontend: %s priority: %s)\n' \
+    "${RET:-}" "${_dc_frontend:-<unset>}" "${_dc_priority:-<unset>}" \
+    > /tmp/sysible-updates.declined 2>/dev/null || true
+  _log "updates: asked and DECLINED (answer=[${RET:-}]) — marker written for login"
 else
   # Never shown, and db_get hands back the template default -- which for this one
   # is `true`, so treating it as consent would upgrade every package on a machine
@@ -340,7 +358,7 @@ else
   # the one place the cause is ever stated to the operator: it carries the status,
   # what that status means, where the templates came from, and the frontend in
   # force, which together identify the cause without a second install.
-  rm -f /tmp/sysible-updates.wanted 2>/dev/null || true
+  rm -f /tmp/sysible-updates.wanted /tmp/sysible-updates.declined 2>/dev/null || true
   printf 'db_input status %s: %s | templates: %s | frontend: %s priority: %s\n' \
     "${_rc:-unknown}" "$(_rc_meaning "${_rc:-}")" "${_templates_note:-unknown}" \
     "${_dc_frontend:-<unset>}" "${_dc_priority:-<unset>}" \
