@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 49112632e8273d457a18c525927a676b383cdd163f96118cba03513d3524b2c5
+# sync-sha256: 2a5d18b5c25f62374f7e6a2e5730097144f24cfb2da7ef9026540d18ae853eb3
 # install-sysible — install the Sysible CE stack on this machine, on demand.
 # Nothing about the platform is baked into the ISO except this helper, so a fresh
 # install runs no Sysible services and opens no ports until you choose to install
@@ -58,11 +58,6 @@ say()  { printf '%s\n' "$*"; }
 # the end) aborted instead, and hid its own cause.
 _warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-
-# Re-exec under sudo, carrying the launcher flag: sudo resets the environment, and
-# without it a desktop-launched run loses the very setting that keeps its window
-# open long enough to read.
-[ "$(id -u)" -eq 0 ] || exec sudo "SYSIBLE_INSTALLER_PAUSE=${SYSIBLE_INSTALLER_PAUSE:-0}" -- "$0" "$@"
 
 # ---- keep the window open, on EVERY exit ---------------------------------
 # Launched from the app grid this runs under a Terminal=true .desktop, so the
@@ -136,6 +131,42 @@ Note: `sysiblectl uninstall` is NOT this. It removes only the sysiblectl
 symlinks and leaves every product running.
 USAGE
   exit 0
+fi
+
+# ---- say what we are, THEN ask for the password --------------------------
+# Reported from a desktop: clicking "Install Sysible Software" opened a terminal
+# showing nothing but
+#
+#     [sudo] password for user:
+#
+# The re-exec below used to be the first thing this script did, so the window
+# appeared with a bare password prompt and no indication of what was asking, what
+# it would do, or whether anything had already happened. Nothing should ask for a
+# password before it has said what it is.
+#
+# IT ALSO MOVED. The re-exec used to sit ABOVE the argument parsing, which made
+# `install-sysible --help` demand a password to print usage -- directly against
+# this file's own comment four blocks up, which says --help needs neither a
+# container runtime nor a network. Parsing, --help and `unknown option` now all
+# answer as the unprivileged user, and root is asked for only when there is
+# something to install.
+#
+# `exec` replaces this shell, so the EXIT trap installed above never runs here;
+# the pause belongs to the privileged run that takes over.
+if [ "$(id -u)" -ne 0 ]; then
+  say ""
+  say "  $_EDITION — Sysible software installer"
+  say ""
+  say "  About to install the Sysible apps you pick, as containers on this machine."
+  say "  That needs administrator rights, so sudo will ask for your password next."
+  say ""
+  say "  Nothing has been changed yet, and you get to choose what is installed"
+  say "  before anything happens. Ctrl-C now costs nothing."
+  say ""
+  # Carry the launcher flag by hand: sudo resets the environment, and without it
+  # a desktop-launched run loses the very setting that keeps its window open long
+  # enough to read.
+  exec sudo "SYSIBLE_INSTALLER_PAUSE=${SYSIBLE_INSTALLER_PAUSE:-0}" -- "$0" "$@"
 fi
 
 repo_for() { case "$1" in controller) echo "$CTL_REPO" ;; slep) echo "$SLEP_REPO" ;; connect) echo "$CONNECT_REPO" ;; slop) echo "$SLOP_REPO" ;; esac; }
