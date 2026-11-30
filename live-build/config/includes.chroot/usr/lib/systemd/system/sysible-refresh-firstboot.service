@@ -56,8 +56,12 @@ TimeoutStartSec=1200
 # A machine that sits for ten minutes with no explanation looks hung, so say
 # what is happening on the console as well as in the journal -- the same reason
 # the apps unit does.
-StandardOutput=journal+console
-StandardError=journal+console
+# JOURNAL ONLY. These wrote to +console, which is the tty somebody is logged
+# into once a getty is up -- so container builds and apt output scrolled over a
+# live shell. It still goes to the journal, and this script keeps its own log
+# under /var/log/, which sysible-hint names at login.
+StandardOutput=journal
+StandardError=journal
 ExecStart=/usr/lib/sysible/refresh-system
 
 [Install]

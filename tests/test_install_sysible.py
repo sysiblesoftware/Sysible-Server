@@ -296,67 +296,72 @@ class TestWhatItActuallyInstalls:
         assert "unknown build" in p.stderr
 
 
-class TestOptionalSoftware:
-    """Obsidian was never installed and never mentioned: install-sysible called
-    /usr/local/bin/sysible-install-obsidian, a script REMOVED when the work moved
-    into the sysible-obsidian-installer package. The call was guarded by
-    `command -v`, so the test simply failed and the branch was skipped in silence."""
+def _installer_source():
+    """The shipped script itself. The suite's `installer` fixture RUNS it in a
+    sandbox, which is the right tool for behaviour; these three assertions are
+    about what the file may contain at all, so they read it."""
+    import pathlib
+    return (pathlib.Path(__file__).resolve().parents[1]
+            / "packages/sysible-cli/install-sysible").read_text(encoding="utf-8")
 
-    def test_obsidian_is_installed_with_the_rest(self, installer):
-        installer.run("slop")
-        installs = [l for l in installer.calls().splitlines()
-                    if l.startswith("sysible-tools install")]
-        assert installs, "the optional-software catalog was never installed from"
-        assert "obsidian" in installs[0], installs
 
-    def test_it_installs_what_THIS_edition_offers(self, installer):
-        """Server deliberately carries no Obsidian — a note-taking GUI on a headless
-        box. A hard-coded list would make a correct Server install report a failure
-        for something it was right not to have."""
-        installer.run("slop", FAKE_TOOLS_CATALOG="terraform vault aws-cli")
-        installs = [l for l in installer.calls().splitlines()
-                    if l.startswith("sysible-tools install")][0]
-        assert "obsidian" not in installs, installs
-        for t in ("terraform", "vault", "aws-cli"):
-            assert t in installs, installs
+class TestOptionalSoftwareIsNotThisScriptsJob:
+    """REPLACES TestOptionalSoftware, which checked behaviour that has been removed.
 
-    def test_a_tool_added_to_the_catalog_needs_no_change_here(self, installer):
-        installer.run("slop", FAKE_TOOLS_CATALOG="terraform something-new")
-        installs = [l for l in installer.calls().splitlines()
-                    if l.startswith("sysible-tools install")][0]
-        assert "something-new" in installs, installs
+    install-sysible used to install the HashiCorp tools, the AWS CLI and
+    Obsidian whenever SLOP was chosen -- reading the whole marketplace catalog
+    and installing every entry. The old class checked that carefully: that
+    Obsidian went in with the rest, that a new catalog entry needed no change
+    here, that an unreadable or missing catalog was reported rather than passed
+    over. All of it was good coverage of the wrong idea.
 
-    def test_an_unreadable_catalog_is_reported(self, installer):
-        p = installer.run("slop", FAKE_TOOLS_CATALOG=" ")
-        both = p.stdout + p.stderr
-        assert "could not read the optional-software catalog" in both
-        assert "WITH PROBLEMS" in both
+    It was the wrong idea for two reasons. The installer already ASKS which
+    optional tools the operator wants (question sysible/tools, recorded at
+    /etc/sysible/tools.wanted) and sysible-tools-firstboot.service installs
+    exactly those -- so this was a second, unasked-for decision. And it did so
+    with SYSIBLE_TOOLS_ASSUME_YES=1, accepting HashiCorp's BUSL-1.1 on the
+    operator's behalf as a side effect of installing unrelated container apps.
 
-    def test_it_no_longer_calls_the_deleted_helper(self):
-        from conftest import script_source
-        src = script_source("install-sysible").read_text()
-        body = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-        assert "sysible-install-obsidian" not in body, \
-            "that script was removed with the package split; calling it silently skips Obsidian"
+    It also cost the thing it was bolted onto. On the first real Server boot
+    this section ran inside sysible-apps-firstboot.service, pulled 37.7 MB of
+    terraform and was 188 MB into vault when systemd killed the unit at its
+    timeout -- so the duplicate work consumed the window the apps needed, and no
+    app was installed. The dedicated unit then installed all seven afterwards,
+    which is how the operator came to run `sysible-install` by hand and be told
+    "already installed -- skipping" seven times over.
 
-    def test_the_licensed_tools_are_all_requested(self, installer):
-        installer.run("slop")
-        tools = [l for l in installer.calls().splitlines()
-                 if l.startswith("sysible-tools install")][0]
-        for t in ("terraform", "vault", "consul", "nomad", "packer", "boundary", "aws-cli"):
-            assert t in tools, tools
+    WHERE THE OLD COVERAGE WENT. The catalog behaviours still matter, but they
+    belong to the path that still does the work:
+    /usr/lib/sysible/install-selected-tools, driven by
+    sysible-tools-firstboot.service, which passes the operator's chosen ids to
+    `sysible-tools install`. SYSIBLE_TOOLS_ASSUME_YES there is legitimate --
+    those are tools the operator picked during the install, not tools chosen for
+    them.
+    """
 
-    def test_a_missing_catalog_is_reported_not_skipped_quietly(self, installer):
-        installer.drop("sysible-tools")
-        p = installer.run("slop")
-        both = p.stdout + p.stderr
-        assert "SKIPPED" in both
-        assert "sudo sysible-tools" in both, "tell them how to get it later"
-        assert "WITH PROBLEMS" in both, "a silent skip reads as a successful install"
+    def test_it_does_not_install_the_optional_tools(self):
+        body = _installer_source()
+        code = "\n".join(l for l in body.splitlines()
+                         if not l.lstrip().startswith("#"))
+        assert not re.search(r"\bsysible-tools\s+install\b", code), (
+            "install-sysible installs the optional tools again — that is "
+            "sysible-tools-firstboot.service's job, and doing it here ran "
+            "inside the apps unit's budget")
 
-    def test_optional_software_is_not_touched_for_a_plain_app_install(self, installer):
-        installer.run("all")
-        assert "sysible-tools" not in installer.calls()
+    def test_it_does_not_accept_busl_for_the_operator(self):
+        code = "\n".join(l for l in _installer_source().splitlines()
+                         if not l.lstrip().startswith("#"))
+        assert "SYSIBLE_TOOLS_ASSUME_YES" not in code, (
+            "install-sysible accepts BUSL-1.1 non-interactively again. "
+            "install-selected-tools may do that — the operator chose those "
+            "tools. This script installs apps and was never asked."
+        )
+
+    def test_it_still_says_where_the_optional_software_lives(self):
+        """Removing the behaviour must not make it undiscoverable."""
+        body = _installer_source()
+        assert "sysible-tools" in body, (
+            "nothing tells the operator how to add the optional software")
 
 
 class TestItAsksTheCliWhichVerbItSpeaks:

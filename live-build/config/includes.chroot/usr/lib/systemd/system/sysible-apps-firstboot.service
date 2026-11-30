@@ -26,7 +26,29 @@ After=network-online.target docker.service
 # until setup has finished -- which is the whole point: the machine is in
 # its final state at the prompt, instead of changing underneath someone
 # who is already using it.
-Before=systemd-user-sessions.service
+# NO LONGER Before=systemd-user-sessions.service, and that is a reversal.
+#
+# It was added (0844d96) so the platform was up at the login prompt, because
+# otherwise containers scrolled over a shell in use and `sysiblectl slop start`
+# answered "not installed". Sound reasoning on the premise of the time: the ISO
+# baked the finished images in, so bring-up was a compose away.
+#
+# 37a7620 removed that premise. The ISO ships dependencies, not the platform, so
+# a first boot clones four repositories and builds nine images from base images
+# over the network. Gating logins on that means locking the operator out of
+# their own machine for however long their connection takes -- and the existing
+# bound of 300s in test_the_installer_offers_the_apps.py exists precisely to
+# stop that, which is how this was caught.
+#
+# The two things cannot both be had. What made blocking logins seem necessary
+# was console noise, and that is now fixed at its source: this unit logs to the
+# journal rather than +console, and Server's GRUB line has `quiet` back, so
+# nothing writes over a shell whether or not setup is still running.
+# sysible-hint already tells the operator at login that the apps are still
+# being set up and which log to read.
+#
+# So: the operator gets their prompt immediately, and the work carries on
+# behind them without touching their terminal.
 
 [Service]
 # BEFORE THE LOGIN PROMPT, not after it.
@@ -51,9 +73,40 @@ Before=systemd-user-sessions.service
 # and the script's own retry/apps-failed path and the login hint take over.
 Type=oneshot
 RemainAfterExit=yes
-StandardOutput=journal+console
-StandardError=journal+console
-TimeoutStartSec=150
+# JOURNAL ONLY. These wrote to +console, which is the tty somebody is logged
+# into once a getty is up -- so container builds and apt output scrolled over a
+# live shell. It still goes to the journal, and this script keeps its own log
+# under /var/log/, which sysible-hint names at login.
+StandardOutput=journal
+StandardError=journal
+# 150 SECONDS WAS SIZED FOR WORK THIS UNIT NO LONGER DOES.
+#
+# When this number was chosen, the ISO baked the finished container images in and
+# sysible-platform-images.service loaded them from local tars -- this unit then
+# only had to compose them up, and 150s was generous. Commit 37a7620 took the
+# images out of the image on purpose (the ISO ships the dependencies, not the
+# platform) and removed the After=/Wants= on that loader. It did not revisit this
+# number.
+#
+# So the work became: clone four repositories from GitHub, build nine or so
+# container images from python/node base images pulled from Docker Hub, pull
+# caddy, and install 225 MB of optional HashiCorp tools. In 150 seconds. The
+# first real boot was killed at exactly 02:30 into it, mid-download of vault.
+#
+# 1800 is sized for that work on an ordinary connection, not for the best case.
+# Being killed part-way is strictly worse than taking longer: the request file
+# survives, so the next boot starts the whole clone-and-build again from nothing.
+#
+# WHAT THIS DOES NOT FIX, and is a product decision rather than a number:
+# Before=systemd-user-sessions.service below means the login prompt waits for all
+# of it. That ordering is deliberate -- without it, a reported fault had
+# containers scrolling over a shell somebody was using and `sysiblectl slop
+# start` answering "not installed" (0844d96) -- so it is NOT being removed here
+# to make a timeout look better. But a login prompt held for up to half an hour
+# is its own fault, and the honest fix is to let the operator in and show them
+# the setup still running, which is a change to what sysiblectl reports and to
+# what the console says, not to this file.
+TimeoutStartSec=1800
 ExecStart=/usr/lib/sysible/install-selected-apps
 
 [Install]

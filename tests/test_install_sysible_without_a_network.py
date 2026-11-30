@@ -410,7 +410,16 @@ def test_an_offline_install_does_not_report_problems_it_cannot_avoid(tmp_path):
     assert "optional-software" not in out, (
         "the optional software was still counted as a failed component\n\n" + out
     )
-    assert "it was SKIPPED. Nothing is wrong." in out, (
-        "nothing told the operator why the optional software is absent, so its "
+    # THE MESSAGE MOVED BECAUSE THE BEHAVIOUR DID. This used to require the
+    # words "it was SKIPPED. Nothing is wrong." -- install-sysible's apology for
+    # not installing optional software on an airgapped host. It no longer
+    # installs optional software anywhere, so it has nothing to apologise for:
+    # the two assertions above now hold by construction rather than by careful
+    # handling, which is a stronger guarantee than the one this replaced.
+    #
+    # What still matters is that the operator is not left wondering where the
+    # tools went, so the signpost is what is checked.
+    assert "sysible-tools" in out, (
+        "nothing told the operator where the optional software is handled, so its "
         "absence looks like a fault\n\n" + out
     )

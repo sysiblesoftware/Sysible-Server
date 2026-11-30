@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 22f419dc184567df2288e7eb1523b04478e98d9f51d835f116495eba77d404ec
+# sync-sha256: a7110c70ab77962d3b3a3b12f069cf6bba8410d763b88f729d7428a5aeeb2ff4
 # install-sysible — install the Sysible CE stack on this machine, on demand.
 # Nothing about the platform is baked into the ISO except this helper, so a fresh
 # install runs no Sysible services and opens no ports until you choose to install
@@ -757,67 +757,31 @@ if [ "$SLOP" -eq 1 ]; then
     FAILED="$FAILED slop-gateway"; _warn "  the SLOP gateway did not come up (scroll up for the error)."
   fi
 
-  # SLOP is the "everything" install, so also add the optional, separately-
-  # licensed software that the ISO can't bundle: the marketplace catalog
-  # (HashiCorp tools + AWS CLI) and Obsidian. Non-interactive — accept the
-  # HashiCorp BUSL notice up front (this is the explicit "install all" path).
-  # Each is best-effort: a vendor download failing never aborts the whole run.
+  # THE OPTIONAL SOFTWARE IS NOT THIS COMMAND'S JOB, and used to be done here.
+  #
+  # This installs the Sysible apps. HashiCorp's tools, the AWS CLI and Obsidian
+  # are separately licensed third-party software with their own question during
+  # the install (sysible/tools, recorded at /etc/sysible/tools.wanted) and their
+  # own unit (sysible-tools-firstboot.service) that installs exactly what the
+  # operator picked. Doing it again here was a second decision nobody asked for.
+  #
+  # It also accepted a commercial licence on the operator's behalf:
+  #
+  #     SYSIBLE_TOOLS_ASSUME_YES=1 — accepting BUSL-1.1 non-interactively.
+  #
+  # BUSL-1.1 is not open source. Auto-accepting it as a side effect of
+  # installing unrelated container apps is not a decision this script gets to
+  # make, however the "SLOP means everything" reasoning was meant.
+  #
+  # The cost was not only principle. On the first real Server boot this section
+  # ran inside sysible-apps-firstboot.service, pulled 37.7 MB of terraform and
+  # was 188 MB into vault when systemd killed the unit at its timeout -- so the
+  # duplicate work consumed the window the apps needed, and the apps did not
+  # install. The dedicated unit then installed all seven afterwards anyway.
   say
-  say "============================================================"
-  say " Installing all the optional software this edition offers"
-  say "============================================================"
-  # Obsidian is in the catalog like everything else. It used to be a separate call
-  # to /usr/local/bin/sysible-install-obsidian — a script that was REMOVED when the
-  # work moved into the sysible-obsidian-installer package. The call was guarded by
-  # `command -v`, so on every workstation that did not already have that package the
-  # test failed, the branch was skipped, and Obsidian was never installed and never
-  # mentioned. Going through the catalog installs the package, whose first-boot
-  # service does the vendor download (it cannot be done from a postinst — that is a
-  # nested dpkg run) and retries on the next boot if the network is down.
-  # An airgapped host can NEVER have these. They are downloaded from the
-  # vendors' own repositories (HashiCorp, AWS, Obsidian) at install time, which
-  # is the whole reason the ISO cannot carry them -- licensing, in HashiCorp's
-  # case. Counting that as a failure ended a perfect offline install on
-  #
-  #     Finished WITH PROBLEMS -- these did not come up: optional-software
-  #
-  # which is how a machine that did exactly the right thing gets read as a
-  # broken one. Checked BEFORE attempting, so an isolated host is not held up
-  # by apt timing out against hosts it cannot reach either.
-  if ! _online; then
-    say "  The optional software (HashiCorp tools, AWS CLI, and Obsidian where this"
-    say "  edition offers it) is downloaded from the vendors, so it needs a network."
-    say "  This host has none, so it was SKIPPED. Nothing is wrong."
-    say "  Install it later, once this host is online, with:  sudo sysible-tools"
-  elif command -v sysible-tools >/dev/null 2>&1; then
-    # ASK the catalog what this edition offers instead of naming the tools here.
-    # Server deliberately carries no Obsidian — a note-taking GUI on a headless box
-    # — so a hard-coded list would make a correct Server install report a failure
-    # for something it was right not to have. It also means a tool added to the
-    # catalog is installed here without touching this script.
-    # `|| true`: this runs LAST, after everything is installed. Under `set -e` the
-    # assignment inherits the pipeline's status, so a catalog that errors (or an
-    # awk that is somehow missing) would abort the whole run at the finish line
-    # instead of reporting one skipped step.
-    _tools="$(sysible-tools list 2>/dev/null \
-              | awk 'NR > 1 && NF && $1 != "Already" { printf "%s ", $1 }' || true)"
-    if [ -n "$_tools" ]; then
-      say "  offered here: $_tools"
-      # shellcheck disable=SC2086  # a deliberate word split: one arg per tool
-      SYSIBLE_TOOLS_ASSUME_YES=1 sysible-tools install $_tools \
-        || { FAILED="$FAILED optional-software"
-             _warn "  one or more optional tools failed to install (see above)."; }
-    else
-      FAILED="$FAILED optional-software"
-      _warn "  could not read the optional-software catalog — nothing extra installed."
-      _warn "  Try it directly:  sudo sysible-tools"
-    fi
-  else
-    FAILED="$FAILED optional-software"
-    _warn "  sysible-tools is not installed, so the optional software (HashiCorp"
-    _warn "  tools, AWS CLI, and Obsidian where the edition offers it) was SKIPPED."
-    _warn "  Install it later with:  sudo sysible-tools"
-  fi
+  say "  Optional software (HashiCorp tools, AWS CLI, Obsidian) is separate and"
+  say "  separately licensed. Whatever was chosen during the install is handled"
+  say "  by sysible-tools-firstboot.service; to add or change it:  sudo sysible-tools"
 fi
 
 say
@@ -833,3 +797,27 @@ if [ "$SLOP" -eq 1 ] && [ -z "$FAILED" ]; then
   say "controller./slep./connect. subdomains at this host — DNS or /etc/hosts)."
 fi
 say "Manage everything with:  sysiblectl status   |   sysiblectl update all"
+
+# AND EXIT NON-ZERO IF ANYTHING DID NOT COME UP.
+#
+# This script printed "Finished WITH PROBLEMS" above and then exited 0, which is
+# how the first real boot of a Server ISO came to be recorded as a success with
+# no platform installed. Two layers did it:
+#
+#   * SLOP's install.sh printed its own "Finished WITH PROBLEMS" and exited 0, so
+#     the gateway check here -- `... && sysiblectl slop "$CTL_BUILD_VERB"` -- saw
+#     success and said "SLOP gateway is up." in the line after the failure.
+#   * this script then exited 0 as well, so install-selected-apps would have
+#     written /etc/sysible/apps-installed and removed the request. Only the
+#     unit's 150-second timeout, firing later for an unrelated reason, stopped
+#     that and left any evidence at all.
+#
+# install-selected-apps already does the right thing with a non-zero exit: it
+# keeps the request, retries on the next boot, and after three attempts writes
+# /etc/sysible/apps-failed for the login notice. None of that could ever run.
+#
+# A person reads the warning text. Every caller reads $?, so $? is what has to
+# be true.
+if [ -n "$FAILED" ]; then
+  exit 1
+fi

@@ -188,7 +188,13 @@ def test_the_apps_unit_does_not_order_after_the_image_loader():
     unit = CHROOT / "usr/lib/systemd/system/sysible-apps-firstboot.service"
     if not unit.exists():
         pytest.skip("this edition ships no apps first-boot unit")
-    text = unit.read_text()
+    # COMMENTS ARE NOT DIRECTIVES. This read the raw file, so a comment
+    # explaining WHY the unit no longer orders after the image loader failed the
+    # test that checks it does not. The same mistake as every substring scan in
+    # this suite: these files explain themselves, so their prose contains every
+    # string their directives do.
+    text = "\n".join(l for l in unit.read_text().splitlines()
+                     if not l.lstrip().startswith("#"))
     assert "sysible-platform-images" not in text, (
         "the apps unit is ordered after a unit that no longer exists, so "
         "systemd would never reach it and nothing would be installed"

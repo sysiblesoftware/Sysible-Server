@@ -208,12 +208,39 @@ _log "updates: answer=[${RET:-}]"
 # make every mostly-preseeded or low-priority install silently upgrade every
 # package on the machine and hold its login prompt while doing it. That is not
 # something to do because a question did not appear.
+# AN EMPTY FILE IS NOT "NOTHING RECORDED", and that is how this hid.
+#
+# The else branch used to write an EMPTY /tmp/sysible-updates.wanted. The
+# intent was right -- refresh-system gates on [ -s ], so empty means do not
+# upgrade -- but the effect is that "the question was never shown" and "the
+# operator was asked and said no" are byte-for-byte identical on the installed
+# machine. One is a bug and the other is a choice, and nothing could tell them
+# apart.
+#
+# That is exactly what happened on the first real Server boot: the operator was
+# never prompted, /etc/sysible/updates.wanted arrived 0 bytes, and the installed
+# system was indistinguishable from one where updates had been declined. No
+# first-boot upgrade ran and nothing anywhere said why.
+#
+# So nothing is written at all unless there is an answer, and a question that
+# was never shown leaves a marker saying so. sysible-hint reports that marker at
+# login, which turns a silent miss into something the operator is told about.
 if [ "$_updates_shown" = yes ] && [ "${RET:-}" = true ]; then
+  rm -f /tmp/sysible-updates.notasked 2>/dev/null || true
   printf 'yes\n' > /tmp/sysible-updates.wanted 2>/dev/null || true
   _log "updates: recorded yes"
+elif [ "$_updates_shown" = yes ]; then
+  # Asked, and declined. A deliberate answer, so no marker and no request file.
+  rm -f /tmp/sysible-updates.wanted /tmp/sysible-updates.notasked 2>/dev/null || true
+  _log "updates: asked and DECLINED (answer=[${RET:-}]) — nothing recorded, by choice"
 else
-  : > /tmp/sysible-updates.wanted 2>/dev/null || true
-  _log "updates: recorded nothing (shown=$_updates_shown answer=[${RET:-}])"
+  # Never shown. debconf returns 30 when it skips a question, and db_get then
+  # hands back the template default -- which for this one is `true`, so treating
+  # it as consent would upgrade every package on a machine nobody asked.
+  rm -f /tmp/sysible-updates.wanted 2>/dev/null || true
+  printf 'db_input returned %s (30 = skipped by debconf, never displayed)\n' \
+    "${_rc:-unknown}" > /tmp/sysible-updates.notasked 2>/dev/null || true
+  _log "updates: NOT SHOWN (db_input=${_rc:-unknown}) — marker written for login"
 fi
 
 exit 0

@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 7b2d40b9cf8a75da963526e7f3d4b1f29fda9c0c6d80884805bbb837655642e4
+# sync-sha256: b1b9c18a3a94dd38fff98ee8c1a041194446045042c291a5b2ab346560f59621
 # sysible-hint — one line, at login, about the Sysible software on this machine.
 #
 # Two things an operator otherwise has to already know:
@@ -69,6 +69,26 @@ if [ -s "$ETC/apps-failed" ] && ! _installed; then
   printf '  Chosen: %s%s%s — it gave up after several tries.\n' "$B" "$(tr -d ' \n' < "$ETC/apps-failed")" "$R"
   printf '  Why:          %s/var/log/sysible-apps-firstboot.log%s\n' "$B" "$R"
   printf '  Try again:    %ssudo install-sysible%s\n\n' "$B" "$R"
+  exit 0
+fi
+
+# THE UPDATE QUESTION WAS NEVER ASKED, so say so instead of doing nothing.
+#
+# sysible-ask-tools writes this marker when debconf skipped the question rather
+# than displaying it. It matters because the consequence is invisible otherwise:
+# no first-boot upgrade runs, and the machine looks exactly like one whose
+# operator declined. That is how it went unnoticed on the first real Server boot
+# -- the operator was never prompted and nothing ever mentioned it again.
+#
+# Reported after the apps notices on purpose: apps not being set up is the more
+# urgent thing to tell somebody, and each of these blocks exits so only the most
+# important notice is shown.
+if [ -s "$ETC/updates.notasked" ]; then
+  printf '\n%s%sThis machine was never asked whether to install updates on first boot.%s\n' "$B" "$G" "$R"
+  printf '  So it did not, and the packages are as the ISO shipped them.\n'
+  printf '  Detail:    %s%s%s\n' "$B" "$(tr -d '\n' < "$ETC/updates.notasked")" "$R"
+  printf '  Do it now: %ssudo sysible-refresh%s\n' "$B" "$R"
+  printf '  Hide this: %ssudo rm /etc/sysible/updates.notasked%s\n\n' "$B" "$R"
   exit 0
 fi
 
