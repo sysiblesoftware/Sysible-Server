@@ -41,6 +41,8 @@ SHARED = [
     # resolving differently for reasons nobody could see from either tree.
     "live-build/config/includes.chroot/etc/dhcp/dhclient-enter-hooks.d/sysible-dns",
     "live-build/config/includes.chroot/etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0",
+    "live-build/config/includes.chroot/usr/lib/sysible/sysible-dns-guard",
+    "live-build/config/includes.chroot/etc/NetworkManager/dispatcher.d/90-sysible-dns-edns0",
 ]
 
 

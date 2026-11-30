@@ -398,10 +398,26 @@ echo "sysible-verify: OK — kubectl, helm, k9s, tofu, compose and the SLOP prer
 # no dig, no verdict, no reordering, no message. So an image that shipped the
 # hook without dnsutils would carry a fix that can never run and says nothing
 # about it -- green everywhere, broken on the first boot that matters.
-[ -f /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0 ] \
-    || fail "the EDNS0 resolver hook is not in the image — every Go tool breaks on a NAT network that mangles EDNS0"
+# ONE GUARD, AND EVERY ENTRY POINT THAT CAN REACH IT. The logic lives in
+# /usr/lib/sysible/sysible-dns-guard; the dhclient hook and the NetworkManager
+# dispatcher are thin callers. Both are asserted because shipping the guard and
+# shipping a guard that can RUN are different claims -- the dhclient hook was
+# present, correct and unreachable on every Workstation for as long as it
+# existed, since gnome-core brings NetworkManager and that reads a different
+# directory entirely.
+[ -f /usr/lib/sysible/sysible-dns-guard ] \
+    || fail "the EDNS0 resolver guard is not in the image — every Go tool breaks on a NAT network that mangles EDNS0"
+[ -x /usr/lib/sysible/sysible-dns-guard ] \
+    || fail "the EDNS0 resolver guard is not executable"
 [ -x /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0 ] \
-    || fail "the EDNS0 resolver hook is not executable"
+    || fail "the dhclient entry point for the EDNS0 guard is missing or not executable"
+[ -x /etc/NetworkManager/dispatcher.d/90-sysible-dns-edns0 ] \
+    || fail "the NetworkManager entry point for the EDNS0 guard is missing or not executable — it would never fire on a desktop"
+# NetworkManager refuses a dispatcher script that is writable by group or other,
+# and says so only in its own log.
+case "$(stat -c '%a' /etc/NetworkManager/dispatcher.d/90-sysible-dns-edns0 2>/dev/null)" in
+    *[2367]) fail "the NetworkManager dispatcher is group/other-writable — NM will refuse to run it" ;;
+esac
 [ -f /etc/dhcp/dhclient-enter-hooks.d/sysible-dns ] \
     || fail "the nameserver-order hook is not in the image — a lease offering no resolver leaves the host with none"
 command -v dig >/dev/null 2>&1 \
@@ -414,6 +430,6 @@ for _h in /etc/dhcp/dhclient-enter-hooks.d/sysible-dns /etc/dhcp/dhclient-exit-h
         *[!a-zA-Z0-9_-]*) fail "$_h has a character run-parts will not select — the hook would never run" ;;
     esac
 done
-echo "sysible-verify: OK — both DNS hooks shipped and selectable, and dig is present so the EDNS0 check can actually run."
+echo "sysible-verify: OK — the DNS guard, both its entry points (dhclient and NetworkManager) and dig are all present."
 
 echo "sysible-verify: OK — headless image verified."

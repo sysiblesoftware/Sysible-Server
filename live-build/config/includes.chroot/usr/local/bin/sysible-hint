@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 17b06ad0cd639e7537139f1a2973aa42e66806409bcb5952db670c17f8cc4995
+# sync-sha256: e2c78c84945c78ed12dd3853d0bfe99360f894e1d0b39b36f53662348a79ca03
 # sysible-hint — one line, at login, about the Sysible software on this machine.
 #
 # Two things an operator otherwise has to already know:
@@ -96,7 +96,7 @@ if [ -s "$DNS_STATE/demoted" ]; then
   printf '  Why:  it answers without EDNS0 and not with it, and every Go-based\n'
   printf '        tool here (docker build, kubectl, helm, tofu) always sends it.\n'
   printf '  Cost: names only that server knows -- LAN or VPN -- may not resolve.\n'
-  printf '  Keep it first instead: %ssudo rm /etc/dhcp/dhclient-exit-hooks.d/sysible-dns-edns0%s\n' "$B" "$R"
+  printf '  Keep it first instead: %ssudo rm /usr/lib/sysible/sysible-dns-guard%s\n' "$B" "$R"
   printf '        then reboot. Go-based tools will stop resolving anything.\n'
   printf '  What happened: %sjournalctl -t sysible-dns%s\n\n' "$B" "$R"
   exit 0

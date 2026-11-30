@@ -1,161 +1,27 @@
 #!/bin/sh
-# sync-sha256: bfee081abb4005c317f60abee9d14d09f92c773d22b082a996e7070d6b2b69a3
-# Demote a nameserver that mishandles EDNS0, because Go's resolver cannot.
+# sync-sha256: aa1df5ed70b3557ff8dcd3c65e46e74dd4e51f953054539e1619991d2dc09c4d
+# isc-dhcp-client entry point for the EDNS0 resolver guard. The logic lives in
+# /usr/lib/sysible/sysible-dns-guard and is shared with the NetworkManager
+# dispatcher beside it, because this directory is read by dhclient and by
+# nothing else -- a Workstation running NetworkManager never sees this file.
 #
-# THE FAULT, measured rather than reasoned about. On a VMware Fusion guest with
-# the default "Share with my Mac" adapter, the NAT gateway at 172.16.100.2 is
-# handed out as the only resolver. Asked for auth.docker.io WITH an EDNS0 OPT in
-# the query, it replies:
-#
-#   status: NOERROR, ANSWER: 2, ADDITIONAL: 0
-#   .                 5  CLASS1232 OPT  ...        <- the OPT, in the ANSWER section
-#   auth.docker.io.   5  IN CNAME auth.docker.io.cdn.cloudflare.net.
-#                                                  <- and NO address record
-#
-# Asked for the same name WITHOUT EDNS0, the identical server replies perfectly:
-#
-#   auth.docker.io.                     5 IN CNAME auth.docker.io.cdn.cloudflare.net.
-#   auth.docker.io.cdn.cloudflare.net.  5 IN A     104.18.43.178
-#
-# It takes the client's OPT pseudo-record, echoes it back into the ANSWER
-# section in place of the address, miscounts ANCOUNT, sets `aa` for a domain it
-# has no authority over, and leaves sixteen stray bytes on the end. dig calls
-# the packet malformed outright.
-#
-# WHY THIS BREAKS SYSIBLE AND NOT `ping`. glibc does not send EDNS0 unless told
-# to, so every C program on the box -- ping, curl, apt, git -- resolves fine and
-# the network looks healthy. Go's resolver sends EDNS0 unconditionally, with a
-# 1232-byte buffer (maxDNSPacketSize, hard-coded; CLASS1232 above is exactly
-# that), and there is no resolv.conf option to turn it off. It then reads an
-# answer with no address in it as "no such host". Nearly the whole Sysible
-# toolkit is Go -- docker/buildkit, kubectl, helm, tofu, k9s, argocd, flux,
-# trivy, syft, stern, kustomize, sops -- so on such a network none of it can
-# resolve a name while everything else looks normal. It surfaced as
-#
-#   lookup auth.docker.io on 172.16.100.2:53: no such host
-#
-# during the first boot's image builds, on a host where `getent hosts
-# auth.docker.io` succeeded at the same moment.
-#
-# WHY A SECOND NAMESERVER DOES NOT HELP, which is the obvious thing to try. A
-# fallback resolver is consulted only when the first FAILS -- timeout, SERVFAIL,
-# REFUSED. This server does not fail; it answers NOERROR. There is nothing to
-# fall through on, so the entry behind it is never asked. That is the same rule
-# that makes the enter hook put 8.8.8.8 LAST: a public resolver answers NXDOMAIN
-# for a LAN name, which is equally final. A wrong-but-successful answer is final
-# either way; only a failure falls through.
-#
-# WHY NOT A LOCAL FORWARDER, which was the first design and was dropped on
-# evidence. dnsmasq with --strict-order and --edns-packet-max=512 still sent an
-# OPT upstream (its reply carried CLASS512, so the flag took effect), still got
-# the mangled answer, and relayed it unchanged -- because from its point of view
-# NOERROR is a success too. It is the same trap one layer up.
-#
-# SO THIS DETECTS THE SERVER AND MOVES IT. The probe is the measurement above,
-# run against the server itself: ask once with EDNS0 and, only if that yields no
-# address, once without. An address without EDNS0 and none with it is the exact
-# signature and nothing else produces it -- a server that is merely unreachable
-# fails both ways and is left alone.
-#
-# THE COST IS REAL AND IS NOT HIDDEN. Putting the public resolver first means
-# LAN and VPN names stop resolving on that network. They were already lost to
-# every Go tool; this trades "LAN names work for ping only" for "everything
-# public works". The demoted server is kept LAST rather than removed, so a host
-# that cannot reach 8.8.8.8 still has it, and sysible-hint says at login what
-# was done and how to undo it.
-#
-# AN EXIT HOOK, NOT AN ENTER HOOK, and the ordering is from the shipped
-# dhclient-script (isc-dhcp-client 4.4.3-P1-2): enter hooks run at line 206,
-# the address is configured at 250, make_resolv_conf writes the file at 304, and
-# exit hooks run last via exit_with_hooks. A probe in the enter hook would run
-# before the interface had an address, fail every time, and read as correctly
-# wired while never once firing.
+# AN EXIT HOOK, NOT AN ENTER HOOK, from the shipped dhclient-script
+# (isc-dhcp-client 4.4.3-P1-2, read rather than remembered): enter hooks run at
+# line 206, the address is configured at 250, make_resolv_conf writes the file
+# at 304, and exit hooks run last via exit_with_hooks. A probe in the enter hook
+# would run before the interface had an address, fail every time, and read as
+# correctly wired while never once firing.
 #
 # SOURCED, NOT EXECUTED: run_hook does `. $script`, so a bare `exit` here would
-# terminate dhclient-script. Every path returns. A non-zero return is logged by
-# dhclient-script as an error, so every path returns 0.
+# terminate dhclient-script. Every path returns, and returns 0 -- dhclient-script
+# logs a non-zero return as an error. The guard runs as a child process, so its
+# own exits cannot escape into the caller.
 #
-# The filename carries no dot, because run_hookdir selects with
-# `run-parts --list`, which silently skips names outside [a-zA-Z0-9_-].
-
-# Only the reasons where make_resolv_conf has just rewritten the file.
+# The filename carries no dot: run_hookdir selects with `run-parts --list`,
+# which silently skips any name outside [a-zA-Z0-9_-].
 case "${reason:-}" in
     BOUND|RENEW|REBIND|REBOOT) ;;
     *) return 0 ;;
 esac
-
-# Every input is overridable so the behaviour can be tested without a network,
-# a lease, or the real /etc/resolv.conf.
-: "${SYSIBLE_DNS_DIG:=dig}"
-: "${SYSIBLE_DNS_PROBE_NAME:=deb.debian.org}"
-: "${SYSIBLE_DNS_STATE:=/run/sysible-dns}"
-: "${SYSIBLE_DNS_RESOLV:=/etc/resolv.conf}"
-: "${SYSIBLE_DNS_FALLBACK:=8.8.8.8}"
-
-# No dig, no verdict. Fail open: leave the resolver order exactly as the enter
-# hook left it rather than guess.
-command -v "$SYSIBLE_DNS_DIG" >/dev/null 2>&1 || return 0
-[ -r "$SYSIBLE_DNS_RESOLV" ] || return 0
-
-# The first real nameserver: not our own fallback, not a loopback stub.
-_sd_first=''
-for _sd_s in $(awk '$1=="nameserver"{print $2}' "$SYSIBLE_DNS_RESOLV" 2>/dev/null); do
-    case "$_sd_s" in
-        "$SYSIBLE_DNS_FALLBACK") continue ;;
-        127.*|::1) continue ;;
-    esac
-    _sd_first="$_sd_s"
-    break
-done
-[ -n "$_sd_first" ] || return 0
-
-mkdir -p "$SYSIBLE_DNS_STATE" 2>/dev/null || return 0
-_sd_cache="$SYSIBLE_DNS_STATE/verdict-$(printf '%s' "$_sd_first" | tr -c 'a-zA-Z0-9' '_')"
-
-_sd_probe() {  # _sd_probe <server> [dig-flag]; prints an IPv4 address or nothing
-    "$SYSIBLE_DNS_DIG" ${2:+"$2"} +time=1 +tries=1 +short A \
-        "$SYSIBLE_DNS_PROBE_NAME" "@$1" 2>/dev/null \
-      | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | head -1
-}
-
-# A lease renews every few hours; the server's behaviour does not change between
-# renewals. Cache ok/broken, never "unknown" -- an inconclusive probe means the
-# network was not up yet, and that must be retried rather than remembered.
-if [ -r "$_sd_cache" ]; then
-    _sd_verdict=$(cat "$_sd_cache" 2>/dev/null)
-else
-    if [ -n "$(_sd_probe "$_sd_first")" ]; then
-        _sd_verdict=ok
-    elif [ -n "$(_sd_probe "$_sd_first" +noedns)" ]; then
-        _sd_verdict=broken
-    else
-        _sd_verdict=unknown
-    fi
-    case "$_sd_verdict" in
-        ok|broken) printf '%s\n' "$_sd_verdict" > "$_sd_cache" 2>/dev/null || true ;;
-    esac
-fi
-
-if [ "$_sd_verdict" != broken ]; then
-    rm -f "$SYSIBLE_DNS_STATE/demoted" 2>/dev/null || true
-    return 0
-fi
-
-# Rewrite with the fallback first, every other nameserver kept behind it in the
-# order it had, and every non-nameserver line (domain, search, options) left
-# alone. Written through the existing file rather than renamed over it, so a
-# resolv.conf that is a symlink stays one.
-_sd_tmp="$SYSIBLE_DNS_STATE/resolv.new"
-{
-    awk '$1!="nameserver"' "$SYSIBLE_DNS_RESOLV"
-    printf 'nameserver %s\n' "$SYSIBLE_DNS_FALLBACK"
-    awk -v f="$SYSIBLE_DNS_FALLBACK" '$1=="nameserver" && $2!=f' "$SYSIBLE_DNS_RESOLV"
-} > "$_sd_tmp" 2>/dev/null \
-  && cat "$_sd_tmp" > "$SYSIBLE_DNS_RESOLV" 2>/dev/null \
-  && printf '%s\n' "$_sd_first" > "$SYSIBLE_DNS_STATE/demoted" 2>/dev/null
-rm -f "$_sd_tmp" 2>/dev/null || true
-
-command -v logger >/dev/null 2>&1 && logger -p daemon.warning -t sysible-dns \
-  "$_sd_first mishandles EDNS0 (answers without it, not with it); put $SYSIBLE_DNS_FALLBACK in front. LAN names may not resolve on this network."
-
+[ -x /usr/lib/sysible/sysible-dns-guard ] && /usr/lib/sysible/sysible-dns-guard
 return 0
