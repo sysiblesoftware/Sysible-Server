@@ -45,48 +45,27 @@ n=$((n + 1))
 echo "$n" > "$TRIES" 2>/dev/null || true
 echo "attempt $n of $ATTEMPTS"
 
-# RESTART DOCKER FIRST, BECAUSE ITS RESOLVER AND THE HOST'S ARE NOT THE SAME.
+# NO DOCKER RESTART HERE, AND THE REASON IS WORTH KEEPING.
 #
-# This is the bug that made the first real boot install nothing. install-sysible
-# checks the registry is reachable with curl -- from the HOST -- and printed
-# "online." The Docker daemon then failed every build with
+# This used to restart docker before installing, on the theory that the daemon
+# had started before DHCP settled and was holding a stale resolver -- which
+# would explain builds failing with
 #
 #   lookup auth.docker.io on 172.16.100.2:53: no such host
 #
-# The host could resolve it. The daemon could not. docker.service starts early
-# and keeps the /etc/resolv.conf state it saw then, so on a first boot -- where
-# DHCP, the search domain and the resolver are all still settling -- the daemon
-# can be left holding a resolver that cannot answer. Proof that it is a race and
-# not a broken network: caddy:2-alpine PULLED successfully later in that same
-# run, minutes after the app builds had already been abandoned.
+# while the host resolved the same name fine.
 #
-# install-sysible's own offline message has said "If Docker resolves differently
-# from the host (common behind a NAT gateway), restart it once the network is up:
-# sudo systemctl restart docker" for as long as it has existed. That advice is
-# shown to a person after the failure. A first-boot unit cannot read advice, so
-# nothing acted on it.
+# The theory was wrong, and it was disproven on the machine rather than argued
+# about. On a host that had been up for nine hours, with 8.8.8.8 present in
+# /etc/resolv.conf, with `getent hosts auth.docker.io` succeeding and
+# `docker run --rm busybox nslookup auth.docker.io` succeeding, a minimal
+# `FROM python:3.12-slim` build still failed with that exact error -- and it
+# still failed immediately after `systemctl restart docker`.
 #
-# FIRST BOOT IS THE ONE TIME THIS IS FREE. No Sysible containers exist yet --
-# that is what this script is about to create -- so a restart interrupts
-# nothing. install-sysible itself is deliberately NOT changed: a human running
-# it on a working machine would not expect their containers bounced.
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker 2>/dev/null; then
-  echo "-- restarting docker so it picks up the settled resolver --"
-  if systemctl restart docker 2>&1; then
-    # Wait for the socket to answer again; `systemctl restart` returns before the
-    # daemon is ready to serve, and a build started in that window fails for a
-    # second, unrelated reason.
-    _d=0
-    while [ "$_d" -lt 30 ]; do
-      docker info >/dev/null 2>&1 && break
-      _d=$((_d + 1)); sleep 1
-    done
-    echo "   docker ready after ${_d}s"
-  else
-    echo "WARNING: could not restart docker — continuing, but if the builds fail"
-    echo "         on 'no such host' for auth.docker.io, that is why."
-  fi
-fi
+# So BuildKit has the full resolver list and fails on the first server anyway,
+# where glibc and dockerd's own embedded resolver do not. A restart cannot fix
+# that, and leaving one here would be a fix that looks like it is doing
+# something. The resolver list itself is what has to change.
 
 if ! command -v install-sysible >/dev/null 2>&1; then
   echo "ERROR: install-sysible not found on PATH — nothing to run"

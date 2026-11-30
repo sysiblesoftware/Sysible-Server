@@ -83,47 +83,41 @@ def _runs(code, cmd):
             if re.search(_CMD % re.escape(cmd), l)]
 
 
-# --- 1. the daemon's resolver -------------------------------------------------
+# --- 1. the restart that did not fix the resolver -----------------------------
 
-def test_the_first_boot_restarts_docker_before_building():
-    code = _code(APPS)
-    assert _runs(code, "systemctl restart docker"), (
-        "install-selected-apps does not restart docker before running the "
-        "install. docker.service starts before DHCP and the resolver have "
-        "settled and keeps the resolv.conf state it saw, so the daemon fails "
-        "every build on 'no such host' while the host itself resolves fine. "
-        "That is what installed nothing on the first real boot.")
+def test_nothing_restarts_docker_as_a_dns_remedy():
+    """It was tried, and it was disproven on the machine.
 
+    Builds failed with
 
-def test_it_waits_for_docker_to_answer_after_the_restart():
-    """`systemctl restart` returns before the daemon serves again."""
-    code = _code(APPS)
-    assert "docker info" in code, (
-        "nothing waits for the daemon to come back after the restart, so a "
-        "build started in that window fails for a second, unrelated reason")
+        lookup auth.docker.io on 172.16.100.2:53: no such host
 
+    while the host resolved the same name fine, so the first explanation was
+    that dockerd had started before DHCP settled and was holding a stale
+    resolver. install-selected-apps restarted docker before installing.
 
-def test_the_restart_happens_before_install_sysible_is_called():
-    code = _code(APPS)
-    r = code.find("systemctl restart docker")
-    i = code.find("install-sysible -y")
-    assert r != -1 and i != -1 and r < i, (
-        "docker is restarted at or after the install runs (restart at %d, "
-        "install at %d) — the builds would already have failed" % (r, i))
+    That theory did not survive contact with the machine. On a host up for nine
+    hours, with 8.8.8.8 in /etc/resolv.conf, with `getent hosts auth.docker.io`
+    and `docker run --rm busybox nslookup auth.docker.io` both succeeding, a
+    minimal `FROM python:3.12-slim` build failed with that exact error -- and
+    failed again immediately after `systemctl restart docker`.
 
+    So BuildKit holds the full resolver list and fails on the first server
+    regardless, where glibc and dockerd's embedded resolver do not. A restart
+    changes nothing; it only looks like a fix. The resolver list is what has to
+    change.
 
-def test_install_sysible_itself_does_not_restart_docker():
-    """A person running it on a working machine would not expect that.
-
-    The restart belongs to the first boot, where no Sysible container exists
-    yet and the restart costs nothing. install-sysible is also run by hand,
-    long after containers are serving traffic.
+    This test exists so the next person reaching for a restart finds the
+    experiment instead of repeating it.
     """
-    offenders = (_runs(_code(CLI), "systemctl restart docker")
-                 + _runs(_code(CLI), "systemctl try-restart docker"))
+    offenders = []
+    for path in (APPS, CLI):
+        offenders += ["%s: %s" % (path.name, l)
+                      for l in _runs(_code(path), "systemctl restart docker")]
     assert not offenders, (
-        "install-sysible restarts docker: %s. Run by hand on a live machine "
-        "that bounces the operator's running containers." % offenders)
+        "something restarts docker to fix name resolution: %s. That was tried "
+        "and measured: the identical build failed immediately after a restart, "
+        "on a machine where every other lookup worked." % offenders)
 
 
 # --- 2. the budget, and the login ordering that must survive it ---------------
