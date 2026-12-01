@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 0ef35a6d636cba0205f21ced3185c6a3525e86f0956078948df5433008d2d8c4
+# sync-sha256: e232f98df233ca9397ba5e122dd60f25e67f9b2771666defbd390ad49543e558
 # sysiblectl — the name a Sysible host answers to BEFORE the platform exists.
 #
 # WHY THIS FILE EXISTS. The unified `sysiblectl` lives in the Controller
@@ -95,6 +95,23 @@ case "${1:-first-run}" in
         exit 1; }
     echo "$ME: fetching and installing the whole platform (Controller, SLEP, Connect behind the SLOP gateway)"
     exec install-sysible -y slop "$@"
+    ;;
+  verify)
+    # `verify` checks the HOST -- network, DNS, SSH, container runtime, Ansible,
+    # Terraform/OpenTofu, Kubernetes tooling, virtualisation, security posture --
+    # not the platform. `sysible` ships in the SAME package as this file, so it
+    # works from the first boot, before anything has been cloned.
+    #
+    # Without this case it fell through to the hand-off at the bottom and printed
+    # "the platform is not installed on this host yet, so 'verify' has nothing to
+    # act on". That is untrue -- verify has the whole machine to act on -- and it
+    # is the opposite of useful to someone checking a box that is not set up yet,
+    # which is exactly when you run it.
+    [ $# -gt 0 ] && shift || :
+    command -v sysible >/dev/null 2>&1 || {
+        echo "$ME: 'sysible' is missing -- reinstall this edition's sysible-*-cli package." >&2
+        exit 1; }
+    exec sysible verify "$@"
     ;;
   -h|--help|help|"")
     if _r=$(_real) || _r=$(_vendored_real); then
