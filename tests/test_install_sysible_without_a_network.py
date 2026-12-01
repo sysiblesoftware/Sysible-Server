@@ -367,13 +367,29 @@ _APPS_UNITS = [
 ]
 
 
-def test_this_repo_ships_a_first_boot_apps_unit():
-    assert _APPS_UNITS, (
-        "no first-boot unit runs the apps the operator ticked in the installer, "
-        "so ticking one does nothing at all"
+def test_this_repo_ships_no_first_boot_apps_unit():
+    """Inverted deliberately, and not because it was broken here.
+
+    Server's sysible-apps-firstboot.service was bounded at 1800s and did NOT gate
+    the login prompt, so it could finish -- unlike Workstation's, which gated the
+    greeter with a 150s cap and therefore never could once the ISO stopped
+    carrying the container images.
+
+    It is gone anyway, so that both editions answer the same way. Asking in the
+    installer and then needing `sudo install-sysible` regardless is not an
+    install: "If it was installed I should have been able to run sysiblectl start
+    all and everything starts." One mechanism, which the operator drives and can
+    watch, instead of two that behave differently."""
+    assert not _APPS_UNITS, (
+        f"a first-boot apps unit is back ({[u.name for u in _APPS_UNITS]}). The "
+        "installer no longer asks which apps to set up, so nothing writes the "
+        "request file it would read -- and a boot-time install is what this was "
+        "moved away from."
     )
 
 
+@pytest.mark.skipif(not _APPS_UNITS, reason="no first-boot apps unit ships "
+                    "any more -- see test_this_repo_ships_no_first_boot_apps_unit")
 @pytest.mark.parametrize("unit", _APPS_UNITS, ids=lambda p: p.name)
 def test_the_apps_unit_does_not_require_the_network(unit):
     """Wants= is an optimisation; Requires= would block the airgapped install."""

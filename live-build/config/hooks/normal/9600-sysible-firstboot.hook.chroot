@@ -30,23 +30,17 @@ echo "sysible-firstboot: enabled first-boot install of installer-selected tools"
 # /etc/sysible/updates.wanted; this oneshot runs apt update + full-upgrade on
 # the first networked boot.
 #
-# Ordered BEFORE the apps unit (see the unit file), so the platform installs
+# The apps unit it used to be ordered before is gone; this now just runs the
+# optional tool downloads once the machine is up.
 # onto an up-to-date system, docker is upgraded before any container exists,
 # and only one apt/dpkg job ever holds the lock.
 chmod 0755 /usr/lib/sysible/refresh-system 2>/dev/null || true
 systemctl enable sysible-refresh-firstboot.service 2>/dev/null || true
 echo "sysible-firstboot: enabled first-boot system update"
 
-# --- install the operator-selected Sysible apps on first boot --------------
-# Same shape as the tools above. The installer asks which apps to set up
-# (question sysible/apps) and records it at /etc/sysible/apps.wanted; this
-# oneshot hands that to install-sysible on the first networked boot. It was
-# reported that nothing on a headless server ever offers to do this -- the apps
-# only appeared if you already knew `install-sysible` existed.
-chmod 0755 /usr/lib/sysible/install-selected-apps 2>/dev/null || true
-systemctl enable sysible-apps-firstboot.service 2>/dev/null || true
-
-echo "sysible-firstboot: enabled first-boot install of installer-selected apps"
+# NO FIRST-BOOT APPS UNIT. The installer no longer asks which Sysible apps to
+# set up -- see the note in includes.binary/sysible-ask-tools. The platform is
+# installed by `sudo install-sysible`, so there is nothing here to enable.
 
 # --- refresh the vendor binaries, OFF the boot path --------------------------
 # The twenty-odd tools in /usr/local/bin have no apt repo, so apt cannot upgrade
@@ -89,7 +83,7 @@ echo "sysible-firstboot: enabled the vendor-binary refresh timer"
 # Checking that mistake cost Sysible Workstation its ISO run #33.
 _fbfail() { echo "SYSIBLE-FIRSTBOOT FATAL: $1" >&2; exit 1; }
 for _u in sysible-regenerate-ssh-host-keys sysible-refresh-firstboot \
-          sysible-apps-firstboot sysible-tools-firstboot; do
+          sysible-tools-firstboot; do
     [ -L "/etc/systemd/system/multi-user.target.wants/$_u.service" ] \
         || _fbfail "$_u.service is not enabled — nothing created its multi-user.target.wants symlink, so it will never run on a first boot and the failure would be invisible"
 done

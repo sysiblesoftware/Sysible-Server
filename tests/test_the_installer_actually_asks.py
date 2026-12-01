@@ -75,7 +75,7 @@ def test_the_hook_puts_the_question_script_in_the_initrd(tmp_path):
 
     preseed = tmp_path / "p.cfg"; preseed.write_text("d-i x\n")
     ask = tmp_path / "sysible-ask-tools"; ask.write_text("#!/bin/sh\nexit 0\n")
-    tpl = tmp_path / "sysible-tools.templates"; tpl.write_text("Template: sysible/apps\n")
+    tpl = tmp_path / "sysible-tools.templates"; tpl.write_text("Template: sysible/tools\n")
 
     r = subprocess.run(
         ["sh", str(HOOK)], cwd=tmp_path / "iso", capture_output=True, text=True,
@@ -169,7 +169,7 @@ def test_the_script_loads_its_templates_from_the_initrd_root_first():
 
 
 # ---- 5. and it must ask, not quietly accept a default ---------------------
-@pytest.mark.parametrize("question", ["sysible/tools", "sysible/apps"])
+@pytest.mark.parametrize("question", ["sysible/tools", "sysible/updates"])
 def test_the_question_is_asked_even_if_debconf_thinks_it_was_seen(question):
     """A seen question displays nothing and db_get returns the default.
 
@@ -187,29 +187,6 @@ def test_the_question_is_asked_even_if_debconf_thinks_it_was_seen(question):
     assert fset < inp, f"the seen flag for {question} is reset after the question, too late"
 
 
-def test_both_questions_are_still_checklists():
-    """Multi-select, so picks are not mutually exclusive."""
-    body = TEMPLATES.read_text(encoding="utf-8")
-    for q in ("sysible/tools", "sysible/apps"):
-        block = re.search(rf"Template: {re.escape(q)}\n(.*?)(?=\nTemplate:|\Z)", body, re.S)
-        assert block, f"{q} is gone from the templates"
-        assert re.search(r"^Type: multiselect", block.group(1), re.M), (
-            f"{q} is no longer a checklist"
-        )
-
-
-# ---------------------------------------------------------------------------
-# A question that was never put to anyone has no answer.
-#
-# db_input returns 30 when debconf SKIPS a question -- below the priority
-# threshold, already seen, or a noninteractive frontend. Nothing is displayed,
-# and db_get then returns the TEMPLATE DEFAULT. Recording that default installs
-# software the operator was never offered.
-#
-# That is what shipped: "didn't prompt me or ask if I wanted to install slop,
-# terraform, nothing!" -- on a machine that then started bringing the whole
-# platform up by itself, because `slop` is the default and nobody chose it.
-# ---------------------------------------------------------------------------
 CONFMODULE = """db_fset() {{ return 0; }}
 db_input() {{ return {rc}; }}
 db_go()    {{ return 0; }}
@@ -256,28 +233,3 @@ def test_a_question_that_was_never_shown_records_nothing(tmp_path):
     assert "NOT shown" in log, "nothing recorded WHY the question did not appear\n\n" + log
 
 
-def test_an_answered_question_is_recorded(tmp_path):
-    apps, _, log = _run_ask(
-        tmp_path, rc=0, answer="controller (fleet console), slep (infra automation)")
-    assert apps == "controller slep", (
-        "a real answer was lost or mangled — this is the path that must keep "
-        "working\n\n" + log
-    )
-
-
-def test_slop_collapses_the_other_picks(tmp_path):
-    """slop already runs all three; installing them again would collide."""
-    apps, _, _ = _run_ask(
-        tmp_path, rc=0,
-        answer="slop (one gateway in front of all three), connect (browser terminal)")
-    assert apps == "slop"
-
-
-def test_the_script_leaves_a_log_that_says_what_happened(tmp_path):
-    _, _, log = _run_ask(tmp_path, rc=30, answer="slop (one gateway in front of all three)")
-    for expected in ("sysible-ask-tools:", "templates:", "apps:"):
-        assert expected in log, (
-            f"the breadcrumb has no {expected!r} line. Every call in this script "
-            f"is deliberately non-fatal, so without the log a failure leaves no "
-            f"trace at all — which is what made this take two days\n\n" + log
-        )

@@ -15,34 +15,6 @@ Description: Optional software to install
  .
  You can add or remove these tools at any time later with:  sudo sysible-tools
 
-Template: sysible/apps
-Type: multiselect
-Choices-C: slop, controller, slep, connect
-Choices: Sysible Linux Operations Platform (SLOP) - one front door for all three, Sysible Controller - fleet console, Sysible Linux Engineering Platform (SLEP) - infrastructure automation, Sysible Connect - terminal in the browser
-Default: slop
-Description: Sysible software to set up on first boot
- Tick what this server should run. These are the same four choices that
- `sudo install-sysible` offers after the install, so nothing chosen here is
- final.
- .
- The Sysible Linux Operations Platform (SLOP) puts the Sysible Controller, the
- Sysible Linux Engineering Platform (SLEP) and Sysible Connect behind one front
- door at https://slop.lan/ with a single sign-in. It is the recommended choice
- and it already covers all three, so ticking it alongside the others adds
- nothing -- if it is ticked, it is what gets installed.
- .
- The other three are the same applications on their own addresses: the Sysible
- Controller is the fleet console, the Sysible Linux Engineering Platform (SLEP)
- is infrastructure automation, and Sysible Connect is a terminal in the browser.
- .
- Tick nothing to set nothing up. Any of this can be changed afterwards with:
- sudo install-sysible
- .
- Whatever you pick is installed on the first boot with a working network: the
- source is cloned from GitHub and the containers are built from Docker Hub, so
- it needs both and it is not quick. Nothing listens on the network until it
- completes.
-
 Template: sysible/updates
 Type: boolean
 Default: true

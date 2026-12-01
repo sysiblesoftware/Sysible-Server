@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 23daed040d236afca1af11df78698686fcb5a422c16c9962df6ef4e9f8f775cf
+# sync-sha256: 04faaf1d0221825eb1a7f5d8bb56235846f2099f74c5ef65a1d00348574d00bd
 # sysible-hint — one line, at login, about the Sysible software on this machine.
 #
 # Two things an operator otherwise has to already know:
@@ -54,24 +54,19 @@ _installed() {
   return 1
 }
 
-# Chosen during the install, still pending or given up on. Without this the
-# operator picks "slop" in the installer, the first-boot run fails on a network
-# it could not reach, and the machine then says only "No Sysible software is
-# installed" -- which reads as though nothing was ever asked for.
-if [ -s "$ETC/apps.wanted" ] && ! _installed; then
-  printf '\n%s%sThe Sysible apps you chose during the install have not finished setting up.%s\n' "$B" "$G" "$R"
-  printf '  Chosen: %s%s%s — it retries on the next boot.\n' "$B" "$(tr -d ' \n' < "$ETC/apps.wanted")" "$R"
-  printf '  Why it has not: %s/var/log/sysible-apps-firstboot.log%s\n' "$B" "$R"
-  printf '  Or do it now:   %ssudo install-sysible%s\n\n' "$B" "$R"
-  exit 0
-fi
-if [ -s "$ETC/apps-failed" ] && ! _installed; then
-  printf '\n%s%sThe Sysible apps you chose during the install could not be set up.%s\n' "$B" "$G" "$R"
-  printf '  Chosen: %s%s%s — it gave up after several tries.\n' "$B" "$(tr -d ' \n' < "$ETC/apps-failed")" "$R"
-  printf '  Why:          %s/var/log/sysible-apps-firstboot.log%s\n' "$B" "$R"
-  printf '  Try again:    %ssudo install-sysible%s\n\n' "$B" "$R"
-  exit 0
-fi
+# NOTHING ABOUT "APPS CHOSEN DURING THE INSTALL" ANY MORE.
+#
+# Two notices lived here, for a selection that is no longer made: the installer
+# asked which Sysible apps to set up, recorded it, and a first-boot unit tried to
+# install them. These existed because that unit could fail on a network it could
+# not reach, leaving a machine that said only "No Sysible software is installed"
+# -- which read as though nothing had ever been asked for.
+#
+# The question is gone from both editions, so /etc/sysible/apps.wanted and
+# apps-failed are never written and these branches could only ever fire on a
+# machine upgraded from an older image. The "No Sysible software is installed"
+# notice below is now the whole truth on a fresh install, and it already points
+# at `sudo install-sysible`.
 
 # WE CHANGED THIS MACHINE'S RESOLVER ORDER, so it has to say so.
 #
