@@ -21,6 +21,13 @@ HEADER = "# sync-sha256: "
 
 # Files that must stay identical across the edition repos.
 SHARED = [
+    # The script that assembles the published apt suite. Identical in both
+    # editions BY ACCIDENT until now: it was never guarded, and the two share one
+    # aptly database, so a change made here and not there would have one edition's
+    # publish undoing the other's. The retirement list for the old cross-edition
+    # package names lives in it, which is exactly the kind of change that lands in
+    # one repo and is forgotten in the other.
+    "scripts/publish-repo.sh",
     "packages/sysible-cli/install-sysible",
     # The shim the OS ships so `sysiblectl` is a command before the platform
     # exists. It was NOT guarded, and it drifted: a fallback added to one

@@ -1,4 +1,5 @@
 #!/bin/sh
+# sync-sha256: 555e0b4d09e03231ac250958a02e1ed09f46d1530c68573b598321c518e9887e
 # Publish the built .deb files to the Sysible apt repo with aptly, signed with
 # the Sysible archive key. Two suites:
 #   sysible-dev     mutable, republished in place on every push (CI)
@@ -122,9 +123,47 @@ fi
 # than wedging the pipeline for every product at once. It is deliberately
 # loud, because silently dropping packages from an archive would be worse
 # than failing.
+# NAMES THAT HAVE BEEN RENAMED OUT OF EXISTENCE.
+#
+# The CLI, artwork, branding and release packages used to ship under one generic
+# name from BOTH editions, so whichever published last owned the name and an
+# upgrade on a Workstation could pull Server's artwork over it. They were renamed
+# to sysible-<edition>-*, and each declares Provides/Conflicts/Replaces for the
+# old name, which repairs every machine that UPGRADES.
+#
+# It does nothing for a FRESH install. The aptly database is restored from the
+# bucket on every run (see scripts/aptly-state.sh) and `aptly repo add` ADDS to
+# it, so the last cross-edition build of each old name stays in the index for
+# ever and `apt install sysible-cli` on a new machine still resolves to it. The
+# removal therefore has to happen on every publish, from here, or it is a manual
+# step that gets forgotten exactly once.
+RETIRED_PACKAGES="sysible-cli sysible-artwork sysible-branding sysible-release"
+
+# THE QUERY FORM IS LOAD-BEARING. `aptly repo remove <suite> sysible-cli` matches
+# every package that PROVIDES that name, which is now both editions' real CLI
+# packages. Measured against aptly 1.5.0 with three packages in a scratch repo --
+# the old sysible-cli plus sysible-server-cli and sysible-workstation-cli, each
+# declaring Provides/Conflicts/Replaces: sysible-cli:
+#
+#     aptly repo remove r sysible-cli         -> 3 removed  (the archive emptied)
+#     aptly repo remove r 'Name (= sysible-cli)' -> 1 removed  (only the old one)
+#
+# So the bare name would have deleted the CLI every machine installs, from a live
+# archive, while reporting success. Name (= ...) matches the package's own name
+# and nothing else. Do not "simplify" this.
+#
+# Removing a name that is not there succeeds and changes nothing, so this stays
+# in place after the names are gone.
+retire_old_names() {
+    for _pkg in $RETIRED_PACKAGES; do
+        aptly repo remove "$SUITE" "Name (= $_pkg)" || return 1
+    done
+}
+
 publish_attempt() {
     # Everything that READS the existing package set lives in here, so any of
     # it can trigger a repair and be retried.
+    retire_old_names || return 1
     aptly repo add -force-replace "$SUITE" "$DIST"/*.deb || return 1
     if [ "$SUITE" = "sysible-stable" ]; then
         aptly snapshot create "$SNAP" from repo "$SUITE" || return 1
