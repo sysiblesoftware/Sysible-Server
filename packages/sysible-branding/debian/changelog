@@ -1,3 +1,10 @@
+sysible-server-branding (0.1.2) sysible; urgency=medium
+
+  * renamed per edition: Server and Workstation ship different contents under
+    this name into one apt suite, so the higher version won for both
+
+ -- Sysible <maintainers@sysible.com>  Mon, 01 Dec 2026 03:00:00 +0000
+
 sysible-branding (0.1.1) sysible; urgency=medium
 
   * redesign GDM login background: drop the centered S-mark (it overlapped the login dialog) and shrink the wordmark to a small bottom footer

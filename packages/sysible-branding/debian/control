@@ -1,12 +1,15 @@
-Source: sysible-branding
+Source: sysible-server-branding
 Section: misc
 Priority: optional
 Maintainer: Sysible <maintainers@sysible.com>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.6.2
 
-Package: sysible-branding
+Package: sysible-server-branding
 Architecture: all
+Provides: sysible-branding
+Conflicts: sysible-branding
+Replaces: sysible-branding
 Depends: ${misc:Depends}
 Description: Sysible Server visual branding (SES)
  The SES brand assets that are not otherwise packaged: the GRUB boot theme and the

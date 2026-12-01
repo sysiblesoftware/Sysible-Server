@@ -1,3 +1,10 @@
+sysible-server-cli (0.3.3) sysible; urgency=medium
+
+  * renamed per edition: Server and Workstation ship different contents under
+    this name into one apt suite, so the higher version won for both
+
+ -- Sysible <maintainers@sysible.com>  Mon, 01 Dec 2026 03:00:00 +0000
+
 sysible-cli (0.3.2) sysible; urgency=medium
 
   * installer asks which Sysible apps to set up; first boot installs them

@@ -1,3 +1,10 @@
+sysible-server-artwork (0.1.5) sysible; urgency=medium
+
+  * renamed per edition: Server and Workstation ship different contents under
+    this name into one apt suite, so the higher version won for both
+
+ -- Sysible <maintainers@sysible.com>  Mon, 01 Dec 2026 03:00:00 +0000
+
 sysible-artwork (0.1.4) sysible; urgency=medium
 
   * move wallpaper banner to 11% left inset so GNOME zoom-crop no longer clips the wordmark on 16:10 displays

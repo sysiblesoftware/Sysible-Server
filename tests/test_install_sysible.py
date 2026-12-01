@@ -625,12 +625,12 @@ class TestEveryNameAnOperatorTypes:
         assert body[0].startswith("exec install-sysible"), body[0]
 
     def test_the_package_installs_all_three_to_usr_sbin(self):
-        from conftest import PKG_BIN
-        text = (PKG_BIN / "debian" / "sysible-cli.install").read_text()
+        from conftest import PKG_BIN, CLI_BIN
+        text = (PKG_BIN / "debian" / f"{CLI_BIN}.install").read_text()
         pairs = [l.split() for l in text.splitlines() if l.strip()]
         where = {p[0]: p[1] for p in pairs if len(p) == 2}
         for name in ("install-sysible",) + self.ALIASES:
-            assert name in where, f"{name} is not in debian/sysible-cli.install"
+            assert name in where, f"{name} is not in debian/{CLI_BIN}.install"
             assert where[name] == "usr/sbin", f"{name} goes to {where[name]}, not usr/sbin"
 
     def test_the_bootstrap_shim_must_not_be_linked_into_usr_local_bin(self):
@@ -643,14 +643,14 @@ class TestEveryNameAnOperatorTypes:
         replace a working CLI with one that only knows how to bootstrap -- and
         the PATH order it relies on (/usr/local/bin before /usr/sbin) is exactly
         what makes shipping the shim to /usr/sbin safe in the first place."""
-        from conftest import PKG_BIN
-        post = (PKG_BIN / "debian" / "sysible-cli.postinst").read_text()
+        from conftest import PKG_BIN, CLI_BIN
+        post = (PKG_BIN / "debian" / f"{CLI_BIN}.postinst").read_text()
         names = [l for l in post.splitlines() if l.startswith("NAMES=")]
         assert names, "the postinst no longer declares NAMES"
         assert "sysiblectl" not in names[0], (
             "sysiblectl is in the postinst's NAMES, so it would be linked over "
             "/usr/local/bin/sysiblectl — the real CLI's own path")
-        inst = (PKG_BIN / "debian" / "sysible-cli.install").read_text()
+        inst = (PKG_BIN / "debian" / f"{CLI_BIN}.install").read_text()
         assert "sysiblectl usr/sbin" in inst, "the shim is not shipped at all"
         assert "sysiblectl usr/local/bin" not in inst, \
             "the shim ships to /usr/local/bin, where it would shadow the real CLI"
@@ -660,16 +660,16 @@ class TestEveryNameAnOperatorTypes:
         """A regular file left by an older ISO shadows the packaged one forever.
         Taking over only install-sysible would leave Server's own entry point
         stale."""
-        from conftest import PKG_BIN
-        post = (PKG_BIN / "debian" / "sysible-cli.postinst").read_text()
+        from conftest import PKG_BIN, CLI_BIN
+        post = (PKG_BIN / "debian" / f"{CLI_BIN}.postinst").read_text()
         assert name in post, f"the postinst does not take over {name}"
         assert "/var/backups/sysible" in post, \
             "it replaces the operator's file without keeping a copy"
 
     @pytest.mark.parametrize("name", ("install-sysible",) + ALIASES)
     def test_the_prerm_only_removes_a_link_that_is_ours(self, name):
-        from conftest import PKG_BIN
-        pre = (PKG_BIN / "debian" / "sysible-cli.prerm").read_text()
+        from conftest import PKG_BIN, CLI_BIN
+        pre = (PKG_BIN / "debian" / f"{CLI_BIN}.prerm").read_text()
         assert name in pre
         assert "readlink" in pre, \
             "it removes the path without checking the link still points at us"

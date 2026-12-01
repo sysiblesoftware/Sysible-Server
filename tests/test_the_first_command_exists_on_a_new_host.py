@@ -18,6 +18,7 @@ everywhere while looking fine.
 """
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -25,7 +26,13 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SHIM = ROOT / "packages" / "sysible-cli" / "sysiblectl"
-INSTALL_LIST = ROOT / "packages" / "sysible-cli" / "debian" / "sysible-cli.install"
+# Binary package name from debian/control: it is edition-named because both
+# editions published a different payload as plain "sysible-cli" into one apt
+# suite, and debhelper names per-package files after the binary package.
+_CLI_BIN = re.search(r"^Package: (\S+)$",
+                     (ROOT / "packages" / "sysible-cli" / "debian" / "control")
+                     .read_text(encoding="utf-8"), re.M).group(1)
+INSTALL_LIST = ROOT / "packages" / "sysible-cli" / "debian" / f"{_CLI_BIN}.install"
 SH = shutil.which("dash") or shutil.which("sh")
 
 

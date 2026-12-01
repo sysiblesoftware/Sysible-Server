@@ -11,6 +11,7 @@ installer is launched from a Terminal=true .desktop, so whether the window stays
 open long enough to read an error is a behaviour, not a detail.
 """
 import os
+import re
 import pty
 import select
 import shutil
@@ -29,6 +30,18 @@ BIN = CHROOT / "usr" / "local" / "bin"
 # /usr/sbin and its postinst takes over the stale /usr/local/bin copy an older
 # ISO left behind. The other launchers here are still image-only.
 PKG_BIN = REPO / "packages" / "sysible-cli"
+
+# The CLI's BINARY package name, read from debian/control rather than written
+# here. It is edition-named -- sysible-server-cli or sysible-workstation-cli --
+# because both editions used to publish
+# a DIFFERENT payload as plain "sysible-cli" into the same sysible-stable suite,
+# so apt served whichever edition's version was higher to both. debhelper names
+# its per-package files after the binary package, so anything looking for
+# debian/<name>.install has to follow control; hard-coding it turned the rename
+# into nine red tests pointing at the wrong thing.
+CLI_BIN = re.search(r"^Package: (\S+)$",
+                    (PKG_BIN / "debian" / "control").read_text(encoding="utf-8"),
+                    re.M).group(1)
 
 
 def script_source(name):

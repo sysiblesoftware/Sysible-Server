@@ -1,4 +1,4 @@
-Source: sysible-release
+Source: sysible-server-release
 Section: admin
 Priority: optional
 Maintainer: Sysible <maintainers@sysible.com>
@@ -7,8 +7,11 @@ Standards-Version: 4.6.2
 Homepage: https://sysible.com
 Rules-Requires-Root: no
 
-Package: sysible-release
+Package: sysible-server-release
 Architecture: all
+Provides: sysible-release
+Conflicts: sysible-release
+Replaces: sysible-release
 Depends: ${misc:Depends}, ca-certificates, gnupg, curl
 Description: Sysible Server apt configuration and archive keyring
  Configures apt for Sysible Server: the Sysible archive keyring and repository,

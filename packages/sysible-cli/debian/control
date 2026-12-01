@@ -1,4 +1,4 @@
-Source: sysible-cli
+Source: sysible-server-cli
 Section: admin
 Priority: optional
 Maintainer: Sysible <maintainers@sysible.com>
@@ -7,8 +7,11 @@ Standards-Version: 4.6.2
 Homepage: https://sysible.com
 Rules-Requires-Root: no
 
-Package: sysible-cli
+Package: sysible-server-cli
 Architecture: all
+Provides: sysible-cli
+Conflicts: sysible-cli
+Replaces: sysible-cli
 Depends: ${python3:Depends}, ${misc:Depends}
 Description: Sysible Server command-line tool (`sysible`)
  The `sysible` command for Sysible Server. Ships `sysible verify`, which validates

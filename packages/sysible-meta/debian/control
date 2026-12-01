@@ -11,10 +11,16 @@ Package: sysible-server
 Architecture: all
 Multi-Arch: foreign
 Depends: ${misc:Depends},
- sysible-release,
- sysible-cli,
- sysible-branding,
- sysible-artwork,
+# Edition-named: Server and Workstation ship DIFFERENT contents for each of
+# these, and both publish into the same sysible-stable suite, so under one
+# shared name apt served whichever edition's version was higher to both.
+# Each still Provides the old generic name, so anything asking for that is
+# still satisfied, and Conflicts against it keeps the two editions' copies
+# mutually exclusive.
+ sysible-server-release,
+ sysible-server-cli,
+ sysible-server-branding,
+ sysible-server-artwork,
 # --- system administration ---
  sudo, openssh-server, openssh-client, curl, wget, git, vim, nano, tmux,
 # libpam-pwquality enforces the password-quality floor (policy shipped in
