@@ -684,3 +684,49 @@ class TestEveryNameAnOperatorTypes:
         assert "not owned by any package" in v
         for name in ("install-sysible", "sysible-install", "install-sysible-controller"):
             assert name in v, f"the ISO assertion does not cover {name}"
+
+
+class TestChoosingSlopInstallsOnePlatform:
+    """"only slep was supposed to be installed why are there 2" — through SLOP.
+
+    Choosing SLOP produced the split layout AND SLOP, every time, on every fresh
+    host. The integrated layout's last condition is that the STANDALONE Controller
+    checkout does not exist, and the CLI step above it cloned exactly that
+    checkout to find sysiblectl -- because dir_for could not see a vendored
+    apps/controller, SLOP not having been cloned yet. The script disqualified its
+    own integrated layout.
+
+    Three symptoms, one cause: install.sh --integrated never ran so .env never got
+    SYSIBLE_INTEGRATED (and update then skipped controller/slep/connect silently);
+    WANT kept all three apps so each was cloned and started standalone; and SLOP
+    went up as well, so two definitions of each app existed. They share a
+    container_name, so SLOP's could never start.
+    """
+
+    def test_slop_is_cloned_before_the_cli_path_is_resolved(self):
+        from conftest import script_source
+        src = script_source("install-sysible").read_text()
+        slop_clone = src.index('clone_one slop || _warn')
+        ctl_dir = src.index('CTL_DIR="$(dir_for controller)"')
+        assert slop_clone < ctl_dir, (
+            "the Controller path is resolved before SLOP exists, so dir_for cannot "
+            "see the vendored apps/controller and clones a standalone checkout")
+
+    def test_the_integrated_guard_is_not_defeated_by_this_script(self):
+        """The guard reads 'the operator keeps three separate stacks'. It must not
+        be able to read 'this script cloned the Controller forty lines ago'."""
+        from conftest import script_source
+        src = script_source("install-sysible").read_text()
+        guard = src.index('[ ! -d "$SRC_DIR/$(dirname_for controller)/.git" ]')
+        slop_clone = src.index('clone_one slop || _warn')
+        ctl_clone = src.index("clone_one controller || die")
+        assert slop_clone < ctl_clone < guard, (
+            "ordering regressed: SLOP must be cloned before the Controller clone, "
+            "which must still precede the integrated decision")
+
+    def test_the_vendored_controller_is_preferred_for_the_cli(self):
+        """With SLOP cloned first, dir_for returns apps/controller and the clone is
+        skipped -- which is what keeps the guard true."""
+        from conftest import script_source
+        src = script_source("install-sysible").read_text()
+        assert 'using the Controller vendored in the platform checkout' in src

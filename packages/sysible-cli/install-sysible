@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-sha256: 2a5d18b5c25f62374f7e6a2e5730097144f24cfb2da7ef9026540d18ae853eb3
+# sync-sha256: d76f3907f9f6ffdf56e0ee5b3aa79a84803c0e219e2c6b39ce609d73893a9d7c
 # install-sysible — install the Sysible CE stack on this machine, on demand.
 # Nothing about the platform is baked into the ISO except this helper, so a fresh
 # install runs no Sysible services and opens no ports until you choose to install
@@ -623,6 +623,38 @@ clone_one() {
     say "== cloning $(dirname_for "$1") =="; _git clone --depth 1 "$_r" "$_d"
   fi
 }
+
+# SLOP FIRST, when SLOP is what was asked for.
+#
+# This ordering is load-bearing and it used to be the other way round, with three
+# consequences nobody could connect to each other.
+#
+# The integrated layout is chosen further down, and its last condition is that
+# the STANDALONE Controller checkout does not exist -- the signal for "this host
+# keeps three separate stacks". The block below clones exactly that checkout, to
+# get the CLI, because dir_for could not see a vendored apps/controller yet: SLOP
+# had not been cloned. So the script disqualified its own integrated layout, every
+# time, on every fresh host that asked for SLOP:
+#
+#   * `install.sh all --integrated` never ran, so .env never got
+#     SYSIBLE_INTEGRATED and `sysiblectl update slop` thereafter skipped every
+#     service behind that profile -- controller, slep and connect -- without
+#     saying so;
+#   * WANT stayed "controller slep connect", so all three were cloned AND started
+#     as separate stacks;
+#   * and SLOP was installed too, giving two definitions of each app. They use the
+#     same container_name, so SLOP's copies could never start: the standalone ones
+#     own the names. Reported as "only slep was supposed to be installed why are
+#     there 2".
+#
+# Cloning SLOP here lets dir_for find apps/controller, so the CLI comes from the
+# vendored copy, no standalone checkout is created, and the integrated layout
+# stays reachable. A host that really does keep three stacks is untouched: it has
+# that checkout already, from an earlier install, and the condition still holds.
+if [ "${SLOP:-0}" -eq 1 ] && [ ! -d "$SRC_DIR/$(dirname_for slop)/.git" ]; then
+  say "== fetching the platform first, so its vendored apps are what gets installed =="
+  clone_one slop || _warn "  could not clone SLOP yet — continuing; it is retried below."
+fi
 
 # The Controller checkout ships the unified sysiblectl. Ensure it's present (clone
 # the Controller even if not selected — it's the source of the CLI) and installed.
