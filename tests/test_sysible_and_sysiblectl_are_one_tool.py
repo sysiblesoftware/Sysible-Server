@@ -37,14 +37,21 @@ def fake_ctl(tmp_path):
     return tmp_path
 
 
-def _run(args, path_prepend=None, env_extra=None):
+def _run(args, path=None, env_extra=None):
+    """PATH is REPLACED here, never inherited, and that is the point.
+
+    These tests ask whether sysiblectl is reachable, so the answer has to come
+    from the directories the test names. Inheriting os.environ's PATH made the
+    "no sysiblectl on PATH" case order-dependent: conftest's Sandbox calls
+    os.environ.update(...) and so puts its own bin directory -- which holds a
+    sysiblectl -- on the REAL process environment. The test then passed when its
+    file ran alone and failed as soon as another file ran first, which is the
+    test lying about the code either way.
+    """
     env = dict(os.environ)
-    if path_prepend:
-        env["PATH"] = f"{path_prepend}:{env['PATH']}"
-    env.update(env_extra or {})
+    env["PATH"] = ":".join(([path] if path else []) + ["/usr/bin", "/bin"])
     env.pop("SYSIBLE_CLI_HANDOFF", None)
-    if env_extra:
-        env.update(env_extra)
+    env.update(env_extra or {})
     code = ("import sys; sys.path.insert(0, %r)\n"
             "from sysible_cli import cli\n"
             "sys.exit(cli.main(%r))\n" % (str(PKG), args))
@@ -53,33 +60,33 @@ def _run(args, path_prepend=None, env_extra=None):
 
 
 def test_an_unowned_verb_goes_to_sysiblectl(fake_ctl):
-    r = _run(["update", "all"], path_prepend=str(fake_ctl))
+    r = _run(["update", "all"], path=str(fake_ctl))
     assert "CTL:update all" in r.stdout, (r.stdout, r.stderr)
 
 
 @pytest.mark.parametrize("verb", ["update", "status", "restart", "logs", "first-run"])
 def test_every_sysiblectl_verb_reaches_it(fake_ctl, verb):
-    r = _run([verb, "all"], path_prepend=str(fake_ctl))
+    r = _run([verb, "all"], path=str(fake_ctl))
     assert f"CTL:{verb} all" in r.stdout, (verb, r.stdout, r.stderr)
 
 
 def test_verify_is_still_handled_here(fake_ctl):
     """The one verb this CLI owns must NOT be handed off, or `sysiblectl verify`
     (which execs `sysible verify`) would bounce straight back."""
-    r = _run(["verify", "--json"], path_prepend=str(fake_ctl))
+    r = _run(["verify", "--json"], path=str(fake_ctl))
     assert "CTL:" not in r.stdout, "verify was handed off: " + r.stdout
 
 
 @pytest.mark.parametrize("flag", ["--version", "-V", "--help", "-h"])
 def test_flags_are_not_mistaken_for_verbs(fake_ctl, flag):
-    r = _run([flag], path_prepend=str(fake_ctl))
+    r = _run([flag], path=str(fake_ctl))
     assert "CTL:" not in r.stdout, (flag, r.stdout)
 
 
 def test_a_missing_sysiblectl_says_where_the_verb_lives(tmp_path):
     """Better than argparse's "choose from 'verify'", which names neither the verb's
     owner nor what to do about it."""
-    r = _run(["update", "all"], path_prepend=str(tmp_path))   # empty dir, no ctl
+    r = _run(["update", "all"], path=str(tmp_path))   # empty dir, no ctl
     out = r.stdout + r.stderr
     assert "sysiblectl" in out, out
     assert "choose from" not in out, "still falling through to argparse: " + out
@@ -89,7 +96,7 @@ def test_a_missing_sysiblectl_says_where_the_verb_lives(tmp_path):
 def test_the_hand_off_cannot_loop(fake_ctl):
     """With the sentinel set a hand-off has already happened in this chain, so this
     CLI must handle (or refuse) the verb itself rather than exec again."""
-    r = _run(["update", "all"], path_prepend=str(fake_ctl),
+    r = _run(["update", "all"], path=str(fake_ctl),
              env_extra={"SYSIBLE_CLI_HANDOFF": "1"})
     assert "CTL:" not in r.stdout, "handed off twice: " + r.stdout
 
@@ -105,6 +112,6 @@ def test_the_sentinel_matches_the_one_sysiblectl_uses():
 
 
 def test_no_verb_at_all_still_prints_help(fake_ctl):
-    r = _run([], path_prepend=str(fake_ctl))
+    r = _run([], path=str(fake_ctl))
     assert "CTL:" not in r.stdout
     assert "usage:" in (r.stdout + r.stderr).lower()
