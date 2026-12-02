@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 
 from . import __version__
@@ -62,7 +63,51 @@ def _overall(results) -> str:
     return "ready"
 
 
+# The two names are one tool, and the hand-off was built in one direction only.
+# sysiblectl's `verify` verb execs `sysible verify`; nothing did the reverse, so
+#
+#     sysible update all
+#
+# answered "invalid choice: 'update' (choose from 'verify')" -- an error that does
+# not so much as mention the command that DOES own `update`, on a host where the
+# platform is installed and working. Reported as "You were supposed to combine
+# this with sysiblectl".
+#
+# A verb this CLI does not own is sysiblectl's verb. The sentinel mirrors
+# sysiblectl's own SYSIBLE_CTL_HANDOFF: at most one hand-off per process chain,
+# so two shims that can see each other cannot bounce a verb between them forever.
+_OWN_VERBS = frozenset({"verify"})
+
+
+def _handoff(argv) -> str:
+    """exec sysiblectl for a verb this CLI does not own. Returns an error string if
+    it cannot, or None when there is nothing to hand off (so argparse proceeds)."""
+    if not argv:
+        return None
+    verb = argv[0]
+    # Flags (-h, -V, --version) belong to this parser, and so do its own verbs.
+    if verb.startswith("-") or verb in _OWN_VERBS:
+        return None
+    if os.environ.get("SYSIBLE_CLI_HANDOFF"):
+        return None
+    ctl = shutil.which("sysiblectl") or shutil.which("sysible_ctl")
+    if not ctl:
+        return (f"sysible: '{verb}' is a sysiblectl verb, and sysiblectl is not on "
+                f"PATH. If the platform is not installed on this host yet, "
+                f"`sudo sysiblectl first-run` installs it.")
+    env = dict(os.environ, SYSIBLE_CLI_HANDOFF="1")
+    os.execve(ctl, [ctl, *argv], env)    # never returns
+    return None                          # unreachable; kept for the type
+
+
 def main(argv=None) -> int:
+    # Before argparse, because argparse's answer to an unknown verb is to list the
+    # one verb it knows and exit 2.
+    _err = _handoff(list(sys.argv[1:] if argv is None else argv))
+    if _err:
+        print(_err, file=sys.stderr)
+        return 2
+
     p = argparse.ArgumentParser(prog="sysible", description="Sysible Server command-line tool.")
     p.add_argument("-V", "--version", action="version", version=f"sysible {__version__}")
     sub = p.add_subparsers(dest="command")
