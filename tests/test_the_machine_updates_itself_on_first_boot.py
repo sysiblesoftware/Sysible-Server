@@ -283,12 +283,12 @@ def test_the_update_runs_before_anything_else_touches_apt():
     gone while the test reported it present. Assert against a unit the ISO
     actually installs, and the next retirement cannot hide the same way."""
     text = UNIT.read_text()
-    assert "Before=sysible-tools-firstboot.service" in text, \
-        "the upgrade is not ordered before the vendor-tool install"
+    assert "Before=sysible-apps-firstboot.service" in text, \
+        "the upgrade is not ordered before the platform install"
     assert "Before=systemd-user-sessions.service" in text, \
         "the upgrade no longer gates the login prompt"
     units = UNIT.parent
-    for ref in ("sysible-tools-firstboot.service",):
+    for ref in ("sysible-apps-firstboot.service",):
         assert (units / ref).exists(), \
             f"{ref} is not shipped, so ordering against it does nothing"
 

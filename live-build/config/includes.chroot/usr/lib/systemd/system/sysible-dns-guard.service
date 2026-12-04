@@ -1,0 +1,43 @@
+[Unit]
+Description=Check the resolver before Docker copies it into every container
+Documentation=https://sysible.com
+# WHY THIS UNIT EXISTS AT ALL, when the guard already runs from the dhclient
+# hook and the NetworkManager dispatcher.
+#
+# Docker does not share the host's /etc/resolv.conf with a container. It copies
+# it, ONCE, when the container is CREATED, and the copy never changes again --
+# not on a lease renewal, not when the host's file is rewritten, not on a
+# restart of the container. So a container created in the window between docker
+# starting and DHCP settling keeps whatever the resolver list was in that
+# moment, for the whole life of that container.
+#
+# That is how a host ends up answering `getent hosts github.com` perfectly while
+# a long-lived container on it cannot resolve the same name -- reported exactly
+# that way, as the SLOP updater failing with
+#     fatal: unable to access 'https://github.com/...': Could not resolve host
+# on a machine whose own shell resolved it fine. The updater is
+# `restart: unless-stopped`, so it is created once at install and never again.
+#
+# Running the guard BEFORE docker means the list docker copies has already been
+# checked, so a container starts life with a resolver that works.
+#
+# NOT Wants=network-online.target. That would make docker.service wait for it
+# too, and on a host with no route out network-online can take its full timeout
+# -- paying a boot delay on every offline machine to fix an online one's DNS.
+# The guard fails open at every step (no dig, no resolv.conf, an inconclusive
+# probe), so running it early and getting nothing is safe, and the hook and the
+# dispatcher still fire later when the lease actually arrives.
+After=network.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Never block the boot on it: the guard's own exit codes are all 0, but a
+# missing file or a read-only /etc must not take docker down with it.
+ExecStart=-/usr/lib/sysible/sysible-dns-guard
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

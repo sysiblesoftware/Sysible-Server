@@ -367,25 +367,37 @@ _APPS_UNITS = [
 ]
 
 
-def test_this_repo_ships_no_first_boot_apps_unit():
-    """Inverted deliberately, and not because it was broken here.
+def test_the_first_boot_apps_unit_is_back_and_the_installer_feeds_it():
+    """RE-INVERTED, and the reasoning is worth keeping both times.
 
-    Server's sysible-apps-firstboot.service was bounded at 1800s and did NOT gate
-    the login prompt, so it could finish -- unlike Workstation's, which gated the
-    greeter with a 150s cap and therefore never could once the ISO stopped
-    carrying the container images.
+    It was removed because asking in the installer and then still needing `sudo
+    install-sysible` is not an install: "If it was installed I should have been
+    able to run sysiblectl start all and everything starts." Correct complaint,
+    wrong remedy -- it deleted the question instead of making the answer work.
 
-    It is gone anyway, so that both editions answer the same way. Asking in the
-    installer and then needing `sudo install-sysible` regardless is not an
-    install: "If it was installed I should have been able to run sysiblectl start
-    all and everything starts." One mechanism, which the operator drives and can
-    watch, instead of two that behave differently."""
-    assert not _APPS_UNITS, (
-        f"a first-boot apps unit is back ({[u.name for u in _APPS_UNITS]}). The "
-        "installer no longer asks which apps to set up, so nothing writes the "
-        "request file it would read -- and a boot-time install is what this was "
-        "moved away from."
-    )
+    What the operator actually asked for: "When you choose an app from the ISO
+    installer it should just git clone that repo into /opt", and the reason --
+    "This is so the ISOs don't get stale during updates." Cloning at install
+    time is what keeps a six-month-old ISO from installing six-month-old apps,
+    which is the same argument the build's own no-platform-payload guard makes.
+
+    So the question is back AND it installs: sysible/apps -> /etc/sysible/
+    apps.wanted -> sysible-apps-firstboot.service -> install-selected-apps ->
+    install-sysible, which clones into /opt/sysible-src and brings the stack up.
+    One mechanism, driven by the answer the operator already gave."""
+    assert _APPS_UNITS, (
+        "no first-boot apps unit ships, so choosing apps in the installer would "
+        "record a selection that nothing ever reads")
+    script = ROOT / "live-build/config/includes.chroot/usr/lib/sysible/install-selected-apps"
+    assert script.is_file(), "install-selected-apps is missing -- the unit has nothing to run"
+    body = script.read_text(encoding="utf-8")
+    assert "install-sysible" in body, \
+        "the first-boot unit no longer hands the selection to install-sysible"
+    assert "/etc/sysible/apps.wanted" in body, \
+        "it no longer reads the selection the installer recorded"
+    ask = (ROOT / "live-build/config/includes.binary/sysible-ask-tools").read_text(encoding="utf-8")
+    assert "db_input critical sysible/apps" in ask, \
+        "the installer does not ask which apps to set up, so nothing writes apps.wanted"
 
 
 @pytest.mark.skipif(not _APPS_UNITS, reason="no first-boot apps unit ships "

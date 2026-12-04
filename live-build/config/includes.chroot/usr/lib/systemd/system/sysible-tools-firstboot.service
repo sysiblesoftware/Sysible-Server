@@ -19,7 +19,7 @@ After=network-online.target
 # ordering edge to a unit that is not there, so for one release this ordering
 # existed only as text -- and refresh-system's apt upgrade ran beside this one.
 # sysible-refresh-firstboot states the same edge from its own side as well.)
-After=sysible-refresh-firstboot.service
+After=sysible-apps-firstboot.service
 
 [Service]
 # Installing vendor packages is a

@@ -125,20 +125,36 @@ def test_no_unit_orders_itself_around_a_unit_that_does_not_ship(unit):
         f"protecting is no longer protected")
 
 
-def test_the_upgrade_and_the_tool_install_never_run_at_once():
-    """ONE APT JOB AT A TIME. Both units run apt/dpkg; both are
-    WantedBy=multi-user.target and After=network-online.target, so without an
-    edge between them systemd starts them together and they fight for the lock
-    on the machine's first boot."""
-    refresh, tools = REFRESH.read_text(), TOOLS.read_text()
-    ordered = ("sysible-tools-firstboot.service" in "".join(
-                   re.findall(r"^Before=.*$", refresh, re.M))
-               or "sysible-refresh-firstboot.service" in "".join(
-                   re.findall(r"^After=.*$", tools, re.M)))
-    assert ordered, (
-        "nothing orders sysible-tools-firstboot against sysible-refresh-firstboot: "
-        "a full apt upgrade and a vendor-package install would run concurrently on "
-        "first boot and contend for the dpkg lock")
+def test_every_apt_job_on_first_boot_is_ordered_against_the_others():
+    """ONE APT JOB AT A TIME, however many links the chain has.
+
+    This checked a single edge, refresh -> tools, because those were the only
+    two units that shipped. The apps unit is back -- the installer asks which
+    Sysible apps to set up and clones them into /opt on first boot -- so the
+    chain is three long again:
+
+        refresh-firstboot   full apt upgrade
+          -> apps-firstboot   install-sysible: git clone + docker compose
+            -> tools-firstboot  vendor .debs from their own repos
+
+    All three run apt or dpkg and all three are WantedBy=multi-user.target, so
+    any PAIR left unordered starts together and fights for the lock. Checking
+    adjacency rather than one hard-coded edge means a fourth unit cannot be
+    slipped in unsequenced."""
+    chain = ["sysible-refresh-firstboot.service",
+             "sysible-apps-firstboot.service",
+             "sysible-tools-firstboot.service"]
+    for name in chain:
+        assert (UNITS / name).exists(), f"{name} does not ship -- the chain is broken"
+    for earlier, later in zip(chain, chain[1:]):
+        a = (UNITS / earlier).read_text(encoding="utf-8")
+        b = (UNITS / later).read_text(encoding="utf-8")
+        ordered = (later in " ".join(re.findall(r"^Before=.*$", a, re.M))
+                   or earlier in " ".join(re.findall(r"^After=.*$", b, re.M)))
+        assert ordered, (
+            f"nothing orders {later} against {earlier}: both run apt on first "
+            f"boot and both are WantedBy=multi-user.target, so they would start "
+            f"together and contend for the dpkg lock")
 
 
 def test_the_machine_still_finishes_updating_before_the_login_prompt():

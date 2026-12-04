@@ -37,17 +37,20 @@ After=network-online.target
 #      someone already using it ("Windows and ubuntu do this"). Inherited before,
 #      stated here now, because there is nothing left to inherit it from.
 #
-#   2. Before=sysible-tools-firstboot.service -- exactly one apt/dpkg job at a
-#      time. Both units run apt and both are WantedBy=multi-user.target, so
-#      without this they start together and contend for the lock on the very
-#      first boot. The vendor tools are the slow, fallible, optional half; the
-#      upgrade goes first.
+#   2. Before=sysible-apps-firstboot.service -- exactly one apt/dpkg job at a
+#      time, and the platform gets installed onto an up-to-date system instead
+#      of an old one. docker and containerd are upgraded BEFORE any container
+#      exists; run it the other way round and a full-upgrade restarts the engine
+#      underneath a running SLOP on the machine's first boot. The chain
+#      continues past this unit: sysible-tools-firstboot is ordered After= the
+#      apps unit, so the slow, optional, vendor-repo half happens last and the
+#      dpkg lock is never contended.
 #
 # Keep these as Before= and not as the other unit's After=: an ordering stated
 # from the side that must happen first survives the other file being retired,
 # which is the failure that got us here.
 Before=systemd-user-sessions.service
-Before=sysible-tools-firstboot.service
+Before=sysible-apps-firstboot.service
 
 [Service]
 Type=oneshot
