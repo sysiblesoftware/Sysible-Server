@@ -350,10 +350,28 @@ for _s in regenerate-ssh-host-keys refresh-system \
     [ -x "/usr/lib/sysible/$_s" ] \
         || fail "/usr/lib/sysible/$_s is missing or not executable — its unit would fail on the first boot"
 done
-# The update job must be ordered BEFORE the platform install, or a full-upgrade
-# restarts docker underneath a running SLOP and two apt jobs race for the lock.
+# THE ORDERING, CHECKED AS TWO SEPARATE FACTS -- and this stanza is why the
+# hook is written the way it is. It used to be one grep for
+# Before=sysible-apps-firstboot.service; retiring that unit deleted the `grep -q`
+# line and left its arguments, so the shell tried to execute the .service file
+# and `|| fail` fired on every build. Builds #127 and #128 both died here while
+# printing a verdict nothing had tested. Each check now names a unit that is
+# verified to ship, immediately above.
+grep -q '^Before=systemd-user-sessions.service$' \
     /usr/lib/systemd/system/sysible-refresh-firstboot.service \
-    || fail "sysible-refresh-firstboot no longer runs before the platform install — the upgrade would restart docker under running containers and contend for the dpkg lock"
+    || fail "sysible-refresh-firstboot no longer gates systemd-user-sessions — the login prompt would appear while the machine is still upgrading itself"
+grep -q '^Before=sysible-tools-firstboot.service$' \
+    /usr/lib/systemd/system/sysible-refresh-firstboot.service \
+    || fail "sysible-refresh-firstboot is no longer ordered before the vendor-tool install — two apt jobs would race for the dpkg lock on the first boot"
+# And every sysible unit it orders itself around has to be a unit that SHIPS.
+# systemd drops an ordering edge to a missing unit without a word, so a retired
+# name left behind here reads as sequencing and is not.
+for _u in /usr/lib/systemd/system/sysible-*.service; do
+    for _ref in $(sed -n 's/^\(Before\|After\|Wants\|Requires\)=//p' "$_u" | tr ' ' '\n' | grep '^sysible-' || true); do
+        [ -f "/usr/lib/systemd/system/$_ref" ] \
+            || fail "$(basename "$_u") orders itself around $_ref, which is not installed — systemd ignores the edge silently, so that ordering does not exist"
+    done
+done
 # The live session must NOT upgrade: it would download the lot into a tmpfs
 # overlay that is discarded at shutdown. auto/config puts boot=live on the live
 # command line and on nothing else, which is what this condition keys on.

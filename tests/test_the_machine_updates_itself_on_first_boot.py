@@ -272,11 +272,25 @@ def test_an_ordinary_upgrade_does_not_ask_for_a_reboot(tmp_path):
 
 
 # ---- the wiring ----------------------------------------------------------
-def test_the_update_runs_before_the_platform_is_installed():
-    """Run it the other way round and a full-upgrade restarts docker
-    underneath a running SLOP, on the machine's very first boot -- and two
-    apt/dpkg jobs race for the lock."""
-    assert "Before=sysible-apps-firstboot.service" in UNIT.read_text()
+def test_the_update_runs_before_anything_else_touches_apt():
+    """Run it the other way round and two apt/dpkg jobs race for the lock on the
+    machine's very first boot.
+
+    THIS TEST USED TO PIN THE BUG. It asserted
+    Before=sysible-apps-firstboot.service, and went on passing after that unit
+    was retired -- the directive was still in the file, naming a unit that no
+    longer shipped. systemd drops such an edge in silence, so the ordering was
+    gone while the test reported it present. Assert against a unit the ISO
+    actually installs, and the next retirement cannot hide the same way."""
+    text = UNIT.read_text()
+    assert "Before=sysible-tools-firstboot.service" in text, \
+        "the upgrade is not ordered before the vendor-tool install"
+    assert "Before=systemd-user-sessions.service" in text, \
+        "the upgrade no longer gates the login prompt"
+    units = UNIT.parent
+    for ref in ("sysible-tools-firstboot.service",):
+        assert (units / ref).exists(), \
+            f"{ref} is not shipped, so ordering against it does nothing"
 
 
 def test_the_live_session_does_not_upgrade_itself():

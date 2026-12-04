@@ -13,16 +13,18 @@ After=network-online.target
 # tools (terraform, vault, consul, aws-cli) and they are downloaded from the
 # vendors, so this step is as slow and as fallible as whatever network the
 # machine is on. The platform is what has to be up at the prompt; this is not.
-# It runs AFTER the apps, so two apt/dpkg jobs still never race for the lock.
-After=sysible-apps-firstboot.service
+# It runs AFTER the first-boot upgrade, so two apt/dpkg jobs still never race
+# for the lock. (This said After=sysible-apps-firstboot.service, a unit retired
+# when the installer took over setting the platform up. systemd ignores an
+# ordering edge to a unit that is not there, so for one release this ordering
+# existed only as text -- and refresh-system's apt upgrade ran beside this one.
+# sysible-refresh-firstboot states the same edge from its own side as well.)
+After=sysible-refresh-firstboot.service
 
 [Service]
-# Same reason as sysible-apps-firstboot: installing vendor packages is a
+# Installing vendor packages is a
 # minutes-long job and must not hold multi-user.target open, which is what
 # keeps systemd printing unit status over an operator's shell.
-# Same as sysible-apps-firstboot: finish before anyone can log in, so the
-# machine is in its final state at the prompt rather than changing underneath
-# someone who is already using it.
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=300
