@@ -50,7 +50,7 @@ INSTALLER = ROOT / "packages/sysible-cli/install-sysible"
 WORKFLOW = yaml.safe_load(WF.read_text())
 JOBS = WORKFLOW["jobs"]
 
-GUARD = "Confirm the ISO carries no platform payload"
+GUARD = "Confirm the ISO carries no app payload"
 PAYLOAD = ("app-images", "sysible-src", "sysible-images.tar")
 
 
@@ -117,7 +117,7 @@ def _guard_step():
     return steps[0]
 
 
-# ---- OUT: no platform payload ---------------------------------------------
+# ---- OUT: no app payload ---------------------------------------------
 def test_nothing_builds_platform_images_for_the_iso():
     assert "app-images" not in JOBS, (
         "the app-images job is back — the ISO would carry the platform's "

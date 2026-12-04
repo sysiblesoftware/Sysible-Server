@@ -51,7 +51,7 @@ ISO_YML = ROOT / ".github/workflows/iso.yml"
 # opposite, so its name changed with it. Kept as a constant because a
 # `next(...)` over the steps raises StopIteration when this drifts, which
 # is how this was caught rather than silently skipping.
-CONFIRM = "Confirm the ISO carries no platform payload"
+CONFIRM = "Confirm the ISO carries no app payload"
 SRC_PATH = "includes.chroot/opt/sysible-src"
 
 

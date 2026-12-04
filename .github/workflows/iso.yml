@@ -51,40 +51,58 @@ jobs:
       # weren't regenerated. Pure sha256 check, no rendering, so it needs no extra
       # deps and can't false-positive on toolchain differences.
 
-      - name: Confirm the ISO carries no platform payload
-        # The ISO ships the OPERATING SYSTEM and everything the platform needs to
-        # RUN — Docker and the compose plugin, Ansible, podman, libvirt/QEMU,
-        # kubectl, helm, k9s, tofu, git, curl, openssl, nftables, jq, sops, eza,
-        # PowerShell. An operator should never be installing a container runtime
-        # by hand before the software they were sold will start.
+      - name: Confirm the ISO carries no app payload
+        # THE RULE, stated once and enforced here:
         #
-        # It does NOT ship the platform. Both of the ways it used to are gone:
+        #   The ISO ships the OPERATING SYSTEM and everything the apps need to
+        #   RUN. It ships NO app container images and NO app source. The only
+        #   app-related thing it may carry is the COMMAND that clones whichever
+        #   app was selected during installation.
         #
+        # Why, in the operator's own words: "This is so the ISOs don't get stale
+        # during updates." A baked-in app is wrong the moment that app changes,
+        # so a one-line fix would mean a forty-minute rebuild and every ISO ever
+        # handed out would install something old. Cloning at install time means
+        # the apps are current on the day you install, not the day this was cut.
+        #
+        # Both of the ways it used to break the rule are gone:
         #   the SOURCE  carried actions/checkout's Authorization header. That
         #               action's cleanup runs AFTER live-build has squashed the
-        #               tree, so v1.0.10 shipped a live GitHub token in every
-        #               ISO. What operators met was not a security warning but
-        #                   Username for 'https://github.com':
-        #               on every `sysiblectl update`, against a PUBLIC repo.
-        #   the IMAGES  went stale the same way, more expensively: every app
-        #               change made every existing ISO wrong, and shipping a
-        #               one-line app fix to a fresh install meant a forty-minute
-        #               ISO rebuild.
+        #               tree, so v1.0.10 shipped a live GitHub token in every ISO.
+        #   the IMAGES  went stale exactly as described above.
         #
-        # install-sysible fetches the platform from GitHub, which is what it does
-        # on any other machine. First boot needs a network for that; it needed one
-        # for the source anyway.
+        # THIS USED TO CHECK TWO PATHS -- usr/share/sysible/app-images and
+        # opt/sysible-src -- which enforces where a payload last appeared rather
+        # than the rule itself. It now looks for the SHAPE of a payload anywhere
+        # in the overlay, so the next one cannot arrive under a new name.
         run: |
           set -eu
-          base=live-build/config/includes.chroot
-          for p in "$base/usr/share/sysible/app-images" "$base/opt/sysible-src"; do
-            if [ -e "$p" ]; then
-              echo "ERROR: $p exists — platform payload is being baked into the ISO again." >&2
-              echo "       The ISO ships the dependencies; install-sysible fetches the platform." >&2
-              exit 1
-            fi
+          bad=0
+          note() { echo "ERROR: $1" >&2; bad=1; }
+          for base in live-build/config/includes.chroot live-build/config/includes.binary; do
+            [ -d "$base" ] || continue
+            # A checkout of an app, or a directory of saved images.
+            for p in "$base/opt/sysible-src" "$base/usr/share/sysible/app-images"; do
+              [ -e "$p" ] && note "$p exists — an app payload is being baked in again."
+            done
+            # The shape of one, under any name: saved container images, a compose
+            # project, an app build, or a dependency manifest.
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              note "$f looks like app software — the ISO ships commands, not apps."
+            done <<EOF
+          $(find "$base" -type f \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' \
+              -o -name 'docker-compose*.yml' -o -name 'compose*.yaml' -o -name 'Dockerfile*' \
+              -o -name 'package.json' -o -name 'package-lock.json' -o -name 'requirements*.txt' \
+              -o -name '*.whl' \) 2>/dev/null)
+          EOF
           done
-          echo "no platform payload in the image — install-sysible fetches it from GitHub"
+          if [ "$bad" -ne 0 ]; then
+            echo "       The ISO ships the dependencies and the installer; install-sysible" >&2
+            echo "       clones the apps you pick, at install time, from GitHub." >&2
+            exit 1
+          fi
+          echo "no app payload in the image — the installer clones what you select"
 
       - name: Verify branding is in sync
         run: sh scripts/verify-branding.sh
