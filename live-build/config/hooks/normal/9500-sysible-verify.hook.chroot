@@ -360,9 +360,27 @@ done
 grep -q '^Before=systemd-user-sessions.service$' \
     /usr/lib/systemd/system/sysible-refresh-firstboot.service \
     || fail "sysible-refresh-firstboot no longer gates systemd-user-sessions — the login prompt would appear while the machine is still upgrading itself"
-grep -q '^Before=sysible-tools-firstboot.service$' \
-    /usr/lib/systemd/system/sysible-refresh-firstboot.service \
-    || fail "sysible-refresh-firstboot is no longer ordered before the vendor-tool install — two apt jobs would race for the dpkg lock on the first boot"
+# THE WHOLE CHAIN, PAIR BY PAIR, rather than one hard-coded edge. This named
+# refresh -> tools, which was right while those were the only two units that
+# shipped; restoring the apps unit between them made the assertion describe a
+# chain that no longer existed, and the build failed on a correct image. The
+# python suite did not catch it because the suite does not run this hook -- the
+# same gap that let the orphaned guard above through.
+#
+# Adjacency means an edge stated from EITHER side counts (Before= on the earlier
+# unit or After= on the later one), and a unit inserted later cannot be slipped
+# in unsequenced.
+_prev=''
+for _u in sysible-refresh-firstboot sysible-apps-firstboot sysible-tools-firstboot; do
+    [ -f "/usr/lib/systemd/system/$_u.service" ] \
+        || fail "$_u.service is not in the image — the first-boot chain is broken"
+    if [ -n "$_prev" ]; then
+        grep -q "^Before=.*\b$_u.service\b" "/usr/lib/systemd/system/$_prev.service" \
+          || grep -q "^After=.*\b$_prev.service\b" "/usr/lib/systemd/system/$_u.service" \
+          || fail "nothing orders $_u.service after $_prev.service — both run apt on the first boot and both are WantedBy=multi-user.target, so they would start together and race for the dpkg lock"
+    fi
+    _prev="$_u"
+done
 # And every sysible unit it orders itself around has to be a unit that SHIPS.
 # systemd drops an ordering edge to a missing unit without a word, so a retired
 # name left behind here reads as sequencing and is not.

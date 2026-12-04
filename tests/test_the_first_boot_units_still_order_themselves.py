@@ -177,3 +177,37 @@ def test_the_hook_still_checks_that_ordering():
     assert "systemd-user-sessions.service" in joined and "sysible-refresh-firstboot" in joined, (
         "9500-sysible-verify no longer checks that the first-boot upgrade is "
         "ordered before the login prompt")
+
+
+# ------------------------------------------------- the guard must not go stale
+def test_the_build_guard_checks_the_chain_that_actually_ships():
+    """THE GAP THAT BIT TWICE IN ONE DAY.
+
+    9500 is shell, the suite is python, and the suite does not run the hook. So
+    a guard can be wrong in two ways that every test still passes through:
+
+      * it loses its command and fires unconditionally (builds #127/#128), and
+      * it keeps asserting an edge that no longer exists (build #130, which
+        failed on a CORRECT image because the guard still named refresh -> tools
+        after the apps unit was restored between them).
+
+    Both were found by a 40-minute build. So the hook's own list is read here and
+    checked against the units that ship: if someone inserts a unit, or reorders
+    the chain, and does not update this hook, it fails in a second instead."""
+    text = HOOK.read_text(encoding="utf-8")
+    m = re.search(r"^for _u in ((?:sysible-[\w-]+\s*)+); do$", text, re.M)
+    assert m, ("the first-boot chain loop is gone from 9500 -- if it was replaced, "
+               "point this test at whatever replaced it rather than deleting it")
+    chain = [f"{n}.service" for n in m.group(1).split()]
+    assert len(chain) >= 2, f"the guard checks fewer than two units: {chain}"
+    for name in chain:
+        assert (UNITS / name).exists(), (
+            f"9500 asserts an ordering for {name}, which the image does not ship "
+            f"-- the guard would fail every build on a correct image")
+    for earlier, later in zip(chain, chain[1:]):
+        a = (UNITS / earlier).read_text(encoding="utf-8")
+        b = (UNITS / later).read_text(encoding="utf-8")
+        assert (later in " ".join(re.findall(r"^Before=.*$", a, re.M))
+                or earlier in " ".join(re.findall(r"^After=.*$", b, re.M))), (
+            f"9500 expects {later} ordered after {earlier}, and the units do not "
+            f"say so -- the build will fail on an image that is otherwise fine")
