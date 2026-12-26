@@ -579,6 +579,27 @@ if [ -n "$ISO" ]; then
         echo "  [FAIL] UEFI grub.cfg has NO active install entry — a UEFI boot (VMware default) cannot reach the installer" >&2
         gate_fail=1
     fi
+    # ...AND THE BIOS MENU, which until now was never checked at all.
+    # The gate above proves the UEFI side. The BIOS side was left to trust:
+    # build.sh's own comment asserts that `--debian-installer live` "DOES add
+    # active Install entries to the ISOLINUX (BIOS) menu", and nothing ever
+    # confirmed it. That is the same assumption, about the same thing, that
+    # already turned out to be false on the UEFI side -- and BIOS is what a
+    # pre-2012 machine boots. Extract the finished ISO's isolinux config and
+    # look for a real install entry rather than believing the comment.
+    ICHK=$(mktemp -d)
+    for f in install.cfg menu.cfg isolinux.cfg live.cfg; do
+        $SUDO xorriso -osirrox on -indev "$ISO" -extract "/isolinux/$f" "$ICHK/$f" 2>/dev/null || true
+    done
+    if grep -rqE '^[[:space:]]*(append|linux)[^#]*/install[^[:space:]]*(vmlinuz|initrd)' "$ICHK" 2>/dev/null \
+       || grep -rqE '^[[:space:]]*kernel[[:space:]]+/install/' "$ICHK" 2>/dev/null; then
+        echo "  [ok]   BIOS isolinux menu has an install entry"
+    else
+        echo "  [FAIL] BIOS isolinux menu has NO install entry — a legacy-BIOS machine cannot reach the installer" >&2
+        echo "         (files found: $(ls -1 "$ICHK" 2>/dev/null | tr '\n' ' '))" >&2
+        gate_fail=1
+    fi
+    rm -rf "$ICHK"
     rm -f "$GCHK"
 fi
 if [ "$gate_fail" != 0 ]; then
