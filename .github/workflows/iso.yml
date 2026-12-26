@@ -300,9 +300,39 @@ jobs:
       # must be resolved and reviewed on a trusted network — do that before the
       # public release: `uses: softprops/action-gh-release@<40-char-sha>  # v2.x`.
       - name: Publish release
+        id: publish
         if: startsWith(github.ref, 'refs/tags/') || inputs.release
+        # SOFT-FAILS ON PURPOSE. This action attempts the upload; the step after
+        # it decides whether the release is good. v1.0.11 is why: GitHub answered
+        # one of seven amd64 uploads with a 500 and this step died holding five
+        # of them, which (a) left a PUBLIC release that could not be
+        # reassembled and (b) failed the job, so `publish-apt` was skipped and
+        # the release's packages never reached the stable suite either. One
+        # transient 500 cost both.
+        #
+        # The action cannot be made to retry: it has no retry input, and
+        # internally `upload_to_release` retries exactly one thing (a 422
+        # already_exists race) and rethrows everything else — and it uploads
+        # with Promise.all, so one rejection abandons the others mid-flight.
+        #
+        # So: let it fail softly, then repair and VERIFY below. A transient 5xx
+        # becomes a green run with a complete release; anything genuinely wrong
+        # is red at the verify step, which names the files. Nothing is masked —
+        # the verify step fails if the release is missing, incomplete, or was
+        # never created at all.
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
+          # Created as a DRAFT and published by the verify step only once every
+          # asset is confirmed, so a half-uploaded set is never publicly
+          # downloadable. Note what this can and cannot do: the action preserves
+          # an EXISTING release's draft flag (`draft: existingRelease.draft`),
+          # so this protects the first arch to publish a tag. The second arch
+          # necessarily finds the release already public — which is precisely
+          # v1.0.11's case, the arm64 run having published it three minutes
+          # earlier — and there the verify step's red build is the whole
+          # protection.
+          draft: true
           # On a tag push, use that tag; on a dispatch, create/use inputs.tag
           # at the checked-out commit (action creates the tag if it's new).
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
@@ -402,7 +432,43 @@ jobs:
             `REASSEMBLE.<arch>.md` for exact commands. The live session logs in
             automatically; the installer creates your own account — no default
             login ships in the image.
+          # Kept for the warning it prints, but it can no longer fail the job
+          # (continue-on-error above). The guard itself is not lost: the
+          # `--require` globs in the next step assert the same thing, and do it
+          # against the directory the asset list is actually built from.
           fail_on_unmatched_files: true
+
+      # The gate. Reads back what the release ACTUALLY carries and compares it
+      # with release/ — every file present, non-empty, byte-for-byte the size
+      # we produced, and state == "uploaded". Re-uploads anything that is not,
+      # with backoff, then publishes the draft only once the set is complete.
+      #
+      # It resolves the release by TAG rather than from the publish step's
+      # outputs, deliberately: this step has to work when that step failed,
+      # which is the case it exists for. A draft has no git tag, so the script
+      # falls back to listing releases to find one.
+      #
+      # Runs even when the publish step reported failure. It is skipped only if
+      # the run was cancelled or the build never got this far.
+      - name: Make sure every release asset actually landed
+        if: ${{ !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          set -e
+          # Stdlib only — no pip, no jq, no curl. ca-certificates is already in
+          # from the checkout prereqs step.
+          apt-get install -y --no-install-recommends python3
+          python3 scripts/verify-release-assets.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --dir release \
+            --require '*.part' \
+            --require 'SHA256SUMS.*' \
+            --require 'SHA256SUMS.*.gpg' \
+            --require 'REASSEMBLE.*.md' \
+            --publish-when-complete
 
       # Poke the website so its download page updates to this release right away.
       # Optional: set the WEBSITE_DISPATCH_TOKEN secret (a fine-grained PAT with
