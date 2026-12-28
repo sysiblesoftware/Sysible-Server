@@ -159,8 +159,23 @@ def test_both_authenticity_checks_are_given():
 
 
 def test_the_publish_step_refuses_to_ship_missing_files():
-    """fail_on_unmatched_files keeps a release from being published with some of
-    its parts or checksums silently absent."""
+    """A release must not publish with some of its parts or checksums absent.
+
+    This used to rest on fail_on_unmatched_files alone, and said so. That is no
+    longer what carries it: the publish step soft-fails now (one transient 5xx
+    on a 1.9 GB part used to lose a whole release AND skip the apt publish), so
+    the action's own failure modes cannot fail the job any more. The guarantee
+    moved to the verify step, which reads the published assets back and fails
+    naming anything missing. fail_on_unmatched_files is still set, for its
+    warning -- but a test asserting only that would now be describing a guard
+    that no longer guards.
+    """
     s = ISO_YML.read_text(encoding="utf-8")
     assert re.search(r"fail_on_unmatched_files:\s*true", s), (
         "a release could publish with assets missing and nobody would be told")
+    assert "verify-release-assets.py" in s, (
+        "nothing reads the release back after publishing, so a half-uploaded "
+        "release is public and silent -- exactly v1.0.11")
+    assert re.search(r"--require\s+'\*\.part'", s), (
+        "the verify step is not told that a release must contain parts, so a "
+        "build that produced none would verify clean")

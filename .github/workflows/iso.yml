@@ -357,6 +357,30 @@ jobs:
             Includes the Sysible Controller CE installer.
 
             ### New in ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+            * **The install no longer looks like it has died.** On a machine with no
+              network — and on slow hardware generally — the final phase of the install
+              went to a black screen and stayed there, for minutes, with nothing to say
+              whether it was working or finished. Two things caused that and both are
+              fixed. It wrote every byte of its progress to a log file on the target and
+              nothing to the screen, so working-but-slow and dead looked identical; it
+              now announces each slow step on the console while still writing the full
+              log. And it asked the internet for bootloader packages the installer had
+              already put on the disk, which on a machine with no cable in it meant
+              minutes of silent DNS retries; those are skipped when the files are
+              already there, and bounded to three minutes when they are genuinely
+              needed. Console blanking is switched off for the duration, so a slow
+              install no longer blanks its own screen and looks hung.
+            * **A release cannot go out missing one of its files.** v1.0.11's amd64
+              image was published without one of its two `.part` pieces, so nobody who
+              downloaded it could reassemble the ISO — GitHub returned a transient error
+              part way through that upload, and nothing in the build noticed. Uploads
+              are now retried, and every file is read back from the published release
+              and checked for its exact size before the release goes public at all. A
+              release still short a file is now a failed build that names the file,
+              rather than a download that fails on your machine.
+
+            **Earlier, in v1.0.11.** Still how this ISO behaves:
+
             * **The installer asks again — in the graphical installer.** The question
               offering the Sysible software and the optional licensed tools had stopped
               appearing at all, and the machine then set up the default nobody had
