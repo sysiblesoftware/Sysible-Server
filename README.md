@@ -33,14 +33,16 @@ During installation you are asked which Sysible software to set up. It is a
 checklist, not an either/or:
 
 ```
-[ ] slop (all three behind one gateway)
+[ ] slop (the whole suite behind one gateway)
 [ ] controller (standalone)
 [ ] slep (standalone)
 [ ] connect (standalone)
 ```
 
-`slop` runs Controller, SLEP and Connect behind a single gateway. The three
-standalone options run them individually. Ticking `slop` supersedes the others
+`slop` runs the whole Sysible suite behind a single gateway: Controller,
+SLEP and Connect, plus Flashback, Baseline and the Visualizer, with one sign-in
+in front of all of them. The three standalone options run Controller, SLEP and
+Connect individually, without the gateway or the other three apps. Ticking `slop` supersedes the others
 because the gateway runs those same containers under those same names, and
 Docker names are unique per host. Whatever you tick is installed on the first
 boot that has a working network.
